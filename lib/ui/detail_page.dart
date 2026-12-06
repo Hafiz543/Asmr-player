@@ -5,6 +5,7 @@ import 'dart:async';
 
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_deps.dart';
 import '../models/library.dart';
@@ -91,6 +92,101 @@ class _DetailPageState extends State<DetailPage> {
   }
 
   List<TrackNode> get _audios => _roots.expand((r) => r.allAudio).toList();
+
+  /// Total durasi semua audio (detik), null kalau API tidak memberi
+  /// durasi satu pun — jangan ditebak.
+  int? get _totalDurationSeconds {
+    final ds = _audios.map((a) => a.durationSeconds).whereType<int>().toList();
+    if (ds.isEmpty) return null;
+    return ds.fold<int>(0, (a, b) => a + b);
+  }
+
+  String get _workPageUrl => 'https://asmr.one/work/${work.rjCode}';
+
+  Future<void> _openWorkPage() async {
+    try {
+      await launchUrl(
+        Uri.parse(_workPageUrl),
+        mode: LaunchMode.externalApplication,
+      );
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Tidak bisa membuka asmr.one.')),
+        );
+      }
+    }
+  }
+
+  /// Lanjutkan dari posisi tersimpan (PROGRESS ala asmr.one).
+  Future<void> _resumeProgress() async {
+    final matches = deps.store.historyEntries
+        .where((e) => e.workId == work.id)
+        .toList();
+    if (matches.isEmpty) return;
+    final entry = matches.first;
+    final audios = _audios;
+    final index = audios.indexWhere((a) => a.hash == entry.trackHash);
+    if (index < 0) return;
+    final items = audios.map((t) => QueueItem(work: work, track: t)).toList();
+    final localPaths = <String, String>{};
+    for (final t in audios) {
+      if (_downloaded[t.hash] == true) {
+        final file = await deps.downloads.localFile(work, t);
+        localPaths[t.hash] = file.path;
+      }
+    }
+    await deps.player.playQueue(
+      items,
+      index,
+      streamUrlFor: (item) =>
+          deps.streamUrlFor(item.track.mediaStreamUrl, item.track.hash),
+      localPathFor: (item) => localPaths[item.track.hash],
+    );
+    await deps.player.seek(Duration(milliseconds: entry.positionMs));
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => PlayerPage(deps: deps, work: work)),
+    );
+    await _refreshDownloaded();
+  }
+
+  /// Cari tag dari detail: ketuk pill tag, atau tombol "+" biru di
+  /// ujung baris tag (seperti situs) untuk mengetik tag sendiri.
+  void _searchTag(String tagName) {
+    deps.requestCatalogSearch('\$tag:$tagName');
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _searchTagDialog() async {
+    final controller = TextEditingController();
+    final name = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: WebColors.surface,
+        title: const Text('Cari tag'),
+        content: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(hintText: 'Nama tag…'),
+          onSubmitted: (v) => Navigator.of(context).pop(v.trim()),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            style: pinkPillStyle(),
+            onPressed: () =>
+                Navigator.of(context).pop(controller.text.trim()),
+            child: const Text('Cari'),
+          ),
+        ],
+      ),
+    );
+    if (name != null && name.isNotEmpty) _searchTag(name);
+  }
 
   Future<void> _playAt(int index) async {
     final audios = _audios;
@@ -223,6 +319,8 @@ class _DetailPageState extends State<DetailPage> {
                   ),
                   const SizedBox(height: 12),
                   _buildHeader(hasSub),
+                  const SizedBox(height: 16),
+                  _buildActionRow(),
                   const SizedBox(height: 20),
                   Row(
                     children: [
@@ -244,18 +342,24 @@ class _DetailPageState extends State<DetailPage> {
                           ],
                         ),
                       ),
-                      const SizedBox(width: 8),
-                      FilledButton(
-                        style: surfacePillStyle(),
-                        onPressed: _audios.isEmpty ? null : _downloadAll,
-                        child: const Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Icons.download, size: 16),
-                            SizedBox(width: 4),
-                            Text('Unduh semua'),
-                          ],
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  // Breadcrumb file browser ala asmr.one.
+                  Row(
+                    children: [
+                      const Text(
+                        'ROOT / WAV',
+                        style: TextStyle(
+                          color: WebColors.dim,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
                         ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        'All files',
+                        style: bodyStyle(size: 12, color: WebColors.dim),
                       ),
                     ],
                   ),
@@ -323,15 +427,144 @@ class _DetailPageState extends State<DetailPage> {
     );
   }
 
+  /// Baris aksi ala asmr.one: ADD TO PLAYLIST (biru), PROGRESS (biru,
+  /// dropdown), WRITE A REVIEW (cyan), DOWNLOAD (hijau), FEEDBACK
+  /// (abu-abu gelap).
+  Widget _buildActionRow() {
+    final hasProgress = deps.store.historyEntries
+        .any((e) => e.workId == work.id);
+    return Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        FilledButton(
+          style: pinkPillStyle(),
+          onPressed: _audios.isEmpty
+              ? null
+              : () => showAddWorkToPlaylistSheet(context, deps, work),
+          child: const Text('ADD TO PLAYLIST'),
+        ),
+        PopupMenuButton<String>(
+          enabled: _audios.isNotEmpty,
+          onSelected: (v) {
+            if (v == 'resume') {
+              _resumeProgress();
+            } else if (v == 'restart') {
+              _playAt(0);
+            }
+          },
+          itemBuilder: (context) => [
+            PopupMenuItem(
+              value: 'resume',
+              enabled: hasProgress,
+              child: const Text('Lanjutkan dari posisi tersimpan'),
+            ),
+            const PopupMenuItem(
+              value: 'restart',
+              child: Text('Mulai dari awal'),
+            ),
+          ],
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            decoration: BoxDecoration(
+              color: WebColors.accent,
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'PROGRESS',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 14,
+                    color: Colors.white,
+                  ),
+                ),
+                SizedBox(width: 2),
+                Icon(Icons.arrow_drop_down, size: 16, color: Colors.white),
+              ],
+            ),
+          ),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: WebColors.cyanBtn,
+            foregroundColor: Colors.white,
+            shape: const StadiumBorder(),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            textStyle: const TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 14,
+            ),
+          ),
+          onPressed: _openWorkPage,
+          child: const Text('WRITE A REVIEW'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: WebColors.greenBtn,
+            foregroundColor: Colors.white,
+            shape: const StadiumBorder(),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            textStyle: const TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 14,
+            ),
+          ),
+          onPressed: _audios.isEmpty ? null : _downloadAll,
+          child: const Text('DOWNLOAD'),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: WebColors.darkGreyBtn,
+            foregroundColor: Colors.white,
+            shape: const StadiumBorder(),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+            textStyle: const TextStyle(
+              fontWeight: FontWeight.w600,
+              fontSize: 14,
+            ),
+          ),
+          onPressed: () {
+            showDialog<void>(
+              context: context,
+              builder: (context) => AlertDialog(
+                backgroundColor: WebColors.surface,
+                title: const Text('Feedback'),
+                content: const Text(
+                  'Feedback untuk karya ini dikirim lewat halaman '
+                  'work di asmr.one.',
+                ),
+                actions: [
+                  TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: const Text('Tutup'),
+                  ),
+                  FilledButton(
+                    style: pinkPillStyle(),
+                    onPressed: () {
+                      Navigator.of(context).pop();
+                      _openWorkPage();
+                    },
+                    child: const Text('Buka halaman work'),
+                  ),
+                ],
+              ),
+            );
+          },
+          child: const Text('FEEDBACK'),
+        ),
+      ],
+    );
+  }
+
   Widget _buildHeader(bool hasSub) {
     final chips = <String>[
       work.rjCode,
       if (hasSub) 'Bersubtitle',
       if (work.release != null) 'Rilis ${work.release}',
       if (work.dlCount != null) '${formatIdNumber(work.dlCount!)} unduhan',
-      if (work.rateAverage != null)
-        '★ ${work.rateAverage!.toStringAsFixed(2)} (${work.reviewCount ?? 0})',
-      if (work.price != null) '¥${formatIdNumber(work.price!)}',
     ];
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -342,10 +575,59 @@ class _DetailPageState extends State<DetailPage> {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                coverImage(
-                  deps.api.coverUrl(work.idPadded),
-                  size: coverSize,
-                  radius: 14,
+                Stack(
+                  children: [
+                    coverImage(
+                      deps.api.coverUrl(work.idPadded),
+                      size: coverSize,
+                      radius: 14,
+                    ),
+                    Positioned(
+                      left: 6,
+                      top: 6,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.7),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          work.rjCode,
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (work.release != null)
+                      Positioned(
+                        right: 6,
+                        bottom: 6,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.7),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            work.release!,
+                            style: const TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
                 const SizedBox(width: 16),
                 Expanded(
@@ -365,21 +647,166 @@ class _DetailPageState extends State<DetailPage> {
                           style: bodyStyle(size: 14, color: WebColors.dim),
                         ),
                       const SizedBox(height: 8),
+                      // Baris meta ala asmr.one: 5 bintang, "0 (0)",
+                      // ikon komentar "(0)", total durasi, link DLsite.
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          ratingStars(work),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.comment,
+                                size: 14,
+                                color: WebColors.dim,
+                              ),
+                              const SizedBox(width: 2),
+                              Text(
+                                '(${work.reviewCount ?? 0})',
+                                style: bodyStyle(
+                                  size: 12,
+                                  color: WebColors.dim,
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (_totalDurationSeconds != null)
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(
+                                  Icons.schedule,
+                                  size: 14,
+                                  color: WebColors.dim,
+                                ),
+                                const SizedBox(width: 2),
+                                Text(
+                                  formatDuration(
+                                    Duration(
+                                      seconds: _totalDurationSeconds!,
+                                    ),
+                                  ),
+                                  style: bodyStyle(
+                                    size: 12,
+                                    color: WebColors.dim,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          GestureDetector(
+                            onTap: () => openDlsite(context, work),
+                            child: const Text(
+                              'DLsite',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: WebColors.accent,
+                                decoration: TextDecoration.underline,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 8),
+                      // Harga MERAH + "Sales: N" ala asmr.one.
+                      if (work.price != null)
+                        RichText(
+                          text: TextSpan(
+                            children: [
+                              TextSpan(
+                                text: '${formatIdNumber(work.price!)} JPY',
+                                style: const TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.bold,
+                                  color: WebColors.priceRed,
+                                ),
+                              ),
+                              if (work.dlCount != null)
+                                TextSpan(
+                                  text:
+                                      '  Sales: ${formatIdNumber(work.dlCount!)}',
+                                  style: bodyStyle(
+                                    size: 12,
+                                    color: WebColors.dim,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      const SizedBox(height: 8),
                       Wrap(
                         spacing: 6,
                         runSpacing: 6,
                         children: chips.map(metaChip).toList(),
                       ),
+                      if (hasSub) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            multiLangBadge(),
+                            const SizedBox(width: 8),
+                            GestureDetector(
+                              onTap: _openWorkPage,
+                              child: const Text(
+                                '日本語 / 繁體中文',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: WebColors.accent,
+                                  decoration: TextDecoration.underline,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                   ),
                 ),
               ],
             ),
+            // Pill tag abu-abu + tombol "+" biru di ujung (seperti situs).
+            if (work.tags.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  ...work.tags.map((t) => tagPill(context, deps, t)),
+                  GestureDetector(
+                    onTap: _searchTagDialog,
+                    child: Container(
+                      width: 24,
+                      height: 24,
+                      decoration: const BoxDecoration(
+                        color: WebColors.accent,
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        Icons.add,
+                        size: 16,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+            // Pill VA hijau/oranye.
             if (work.vas.isNotEmpty) ...[
               const SizedBox(height: 8),
-              Text(
-                'Pengisi suara: ${work.vas.map((v) => v.name).join(', ')}',
-                style: bodyStyle(size: 12, color: WebColors.dim),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: work.vas
+                    .toList()
+                    .asMap()
+                    .entries
+                    .map((e) => vaPill(context, deps, e.value, e.key))
+                    .toList(),
               ),
             ],
             const SizedBox(height: 12),
@@ -413,6 +840,8 @@ class _DetailPageState extends State<DetailPage> {
     void addNodes(List<TrackNode> nodes, {int depth = 0}) {
       for (final node in nodes) {
         if (node.isFolder) {
+          final count = node.allAudio.length;
+          final dur = node.totalDurationSeconds;
           widgets.add(
             Padding(
               padding: EdgeInsets.only(
@@ -426,7 +855,9 @@ class _DetailPageState extends State<DetailPage> {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text(
-                      node.title.toUpperCase(),
+                      // ala situs: "无SE — 10 items, 44min"
+                      '${node.title} — $count items'
+                      '${dur != null ? ', ${formatDuration(Duration(seconds: dur))}' : ''}',
                       style: bodyStyle(
                         size: 12,
                         weight: FontWeight.w600,
@@ -445,27 +876,29 @@ class _DetailPageState extends State<DetailPage> {
           final progress = _progress[node.hash];
           final downloaded = _downloaded[node.hash] == true;
           final playing = deps.player.current?.track.hash == node.hash;
+          // Baris selang-seling putih / abu-abu muda ala asmr.one.
+          final rowColor =
+              index % 2 == 0 ? WebColors.surface : WebColors.surface2;
           widgets.add(
             Padding(
-              padding: EdgeInsets.only(left: depth * 12, bottom: 8),
+              padding: EdgeInsets.only(left: depth * 12, bottom: 4),
               child: Container(
                 decoration: BoxDecoration(
-                  color: playing ? WebColors.surface2 : WebColors.surface,
+                  color: playing ? WebColors.surface2 : rowColor,
                   border: Border.all(
                     color: playing ? WebColors.accent : WebColors.border,
                   ),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(8),
                 ),
                 child: Row(
                   children: [
                     const SizedBox(width: 6),
+                    // Tombol play bundar BIRU ala asmr.one.
                     Container(
                       width: 36,
                       height: 36,
-                      decoration: BoxDecoration(
-                        color: playing
-                            ? WebColors.accent
-                            : WebColors.surface2,
+                      decoration: const BoxDecoration(
+                        color: WebColors.accent,
                         shape: BoxShape.circle,
                       ),
                       child: progress != null
@@ -518,7 +951,17 @@ class _DetailPageState extends State<DetailPage> {
                                       ),
                                     ),
                                   Text(
-                                    'ketuk untuk memutar',
+                                    // Durasi di bawah nama file (kalau
+                                    // API memberikannya); kalau tidak,
+                                    // jangan mengarang angka.
+                                    node.durationSeconds != null
+                                        ? formatDuration(
+                                            Duration(
+                                              seconds:
+                                                  node.durationSeconds!,
+                                            ),
+                                          )
+                                        : 'ketuk untuk memutar',
                                     style: bodyStyle(
                                       size: 12,
                                       color: WebColors.dim,
@@ -589,12 +1032,16 @@ class _DetailPageState extends State<DetailPage> {
                 children: [
                   Icon(
                     node.isSubtitle
-                        ? Icons.closed_caption
+                        ? Icons.description
                         : node.type == 'image'
                             ? Icons.image
                             : Icons.insert_drive_file,
                     size: 15,
-                    color: WebColors.dim,
+                    // File subtitle (.vtt) di situs berikon dokumen
+                    // biru muda; file lain tetap abu-abu.
+                    color: node.isSubtitle
+                        ? WebColors.accent
+                        : WebColors.dim,
                   ),
                   const SizedBox(width: 8),
                   Expanded(

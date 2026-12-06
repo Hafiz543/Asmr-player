@@ -1,7 +1,7 @@
 {
     "apk_artifact_name": "asmr-player-release-apk",
-    "build": 4,
-    "changelog": "Tampilan APK kini mirip web Suara ASMR (font Sora, 6 tab pill, mini player + full player baru, playlist, riwayat dengan posisi, panel potong audio) + tab Unduhan untuk file yang tersimpan di HP.",
+    "build": 5,
+    "changelog": "Tampilan APK kini mirip situs asli asmr.one (tema terang, header biru Kikoeru, drawer, Popular works, sort 13 opsi, paginasi bernomor, tampilan grid/list/compact, pemilih bahasa) + perbaikan startup: aplikasi bisa dibuka tanpa VPN/internet.",
     "repo": "Hafiz543/asmr-player",
-    "version": "0.4.0"
+    "version": "0.5.0"
 }

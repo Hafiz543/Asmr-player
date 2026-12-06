@@ -1,3 +1,22 @@
+// Jalur startup v0.5.0 (offline-first, anti-nyangkut).
+//
+// Pelajaran dari v0.1/v0.2/v0.4: DUA hal pernah memblokir frame pertama
+// sehingga aplikasi nyangkut di splash (kotak ungu, layar hitam):
+//  1. `await JustAudioBackground.init()` sebelum runApp (v0.1/v0.2).
+//  2. `await loadSoraFonts()` sebelum runApp (v0.4) — FontLoader.load()
+//     menggantung di HP Fiz, padahal font bukan kebutuhan mendesak.
+//
+// Aturan startup sekarang — apa yang di-await sebelum runApp, dengan
+// timeout-nya:
+//  - TIDAK ADA await jaringan, TIDAK ADA init plugin audio, TIDAK ADA
+//    load font. Ketiganya jalan di latar belakang (unawaited) dan tidak
+//    pernah bisa menahan frame pertama.
+//  - HANYA `AppStore.load()` (baca SharedPreferences lokal, normalnya
+//    milidetik) yang di-await, dengan timeout keras 3 detik + satu kali
+//    retry 3 detik. Kalau dua-duanya gagal, aplikasi TETAP dibuka ke
+//    layar error jujur + tombol "Coba lagi" (bukan splash nyangkut).
+//  - Login guest tetap di latar belakang (maks 2 host x 8 dtk), tidak
+//    pernah memblokir UI, tidak ada retry otomatis.
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -16,16 +35,9 @@ import 'ui/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Offline-first (v0.3.0): TIDAK ADA await jaringan / plugin berat
-  // sebelum runApp. Di v0.2.0, JustAudioBackground.init() di-await di sini
-  // dan Beranda menunggu login guest — hasilnya splash screen nyangkut
-  // (kotak ungu) walau VPN + Wi-Fi menyala.
-  //
-  // Init audio jalan di latar belakang: pemutaran baru dipakai setelah
-  // user mengetuk track, saat itu init sudah lama selesai. Kalau init
-  // gagal, error-nya ditelan — pemutaran lokal tetap dicoba, dan
-  // notifikasi background mungkin tidak muncul, tapi aplikasi tetap
-  // terbuka.
+  // Audio background: fire-and-forget. Pemutaran baru dipakai setelah
+  // user mengetuk track; kalau init gagal, error ditelan dan pemutaran
+  // lokal tetap dicoba.
   unawaited(
     JustAudioBackground.init(
       androidNotificationChannelId: 'com.fiz.asmrplayer.channel.audio',
@@ -33,12 +45,31 @@ Future<void> main() async {
       androidNotificationOngoing: true,
     ).catchError((_) {}),
   );
-  // Font Sora dibundel sebagai base64 di kode (lib/ui/sora_font.dart)
-  // — dimuat lokal dari memori, tanpa jaringan. Gagal dimuat pun tidak
-  // memblokir: aplikasi jalan dengan font sistem.
-  await loadSoraFonts();
-  // AppStore.load hanya membaca SharedPreferences lokal (milidetik).
-  final store = await AppStore.load();
+  // Font Sora: fire-and-forget + timeout keras 2 detik (juga di dalam
+  // loadSoraFonts). Kalau gagal/lambat, aplikasi jalan dengan font
+  // sistem dan font Sora dipakai begitu selesai dimuat.
+  unawaited(
+    loadSoraFonts()
+        .timeout(const Duration(seconds: 2), onTimeout: () => false)
+        .catchError((_) => false),
+  );
+  // Satu-satunya await sebelum runApp: SharedPreferences lokal.
+  AppStore? store;
+  try {
+    store = await AppStore.load().timeout(const Duration(seconds: 3));
+  } catch (_) {
+    try {
+      store = await AppStore.load().timeout(const Duration(seconds: 3));
+    } catch (_) {
+      store = null;
+    }
+  }
+  if (store == null) {
+    // Fallback terakhir: tetap gambar frame pertama — layar error +
+    // tombol coba lagi — jangan pernah biarkan splash nyangkut.
+    runApp(const StartupErrorApp());
+    return;
+  }
   final api = AsmrApi(
     baseUrl: store.apiHostAuto ? null : store.apiHost,
   );
@@ -55,12 +86,65 @@ Future<void> main() async {
     translator: GeminiTranslator(),
     offlineTranslator: OfflineTranslator(),
   );
-  // Login guest di awal, di latar belakang, tidak pernah memblokir UI
-  // dan tidak pernah throw: maks 2 host x 8 dtk. Kalau gagal (tanpa
-  // internet / VPN mati / timeout), Beranda menampilkan katalog tersimpan
-  // + kartu error jujur + tombol "Coba lagi". Tidak ada retry otomatis.
   unawaited(api.loginGuestBackground());
   runApp(AsmrApp(deps: deps));
+}
+
+/// Layar darurat kalau penyimpanan lokal pun tidak bisa dibaca
+/// (SharedPreferences menggantung >6 detik). Bukan splash: ada teks
+/// jujur + tombol "Coba lagi" yang mengulang seluruh startup.
+class StartupErrorApp extends StatelessWidget {
+  const StartupErrorApp({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      title: 'Suara ASMR',
+      debugShowCheckedModeBanner: false,
+      theme: webTheme(),
+      home: Scaffold(
+        body: SafeArea(
+          child: Center(
+            child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.error_outline,
+                    size: 40,
+                    color: WebColors.accent,
+                  ),
+                  const SizedBox(height: 12),
+                  const Text(
+                    'Aplikasi gagal dibuka.',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Penyimpanan lokal HP tidak bisa dibaca '
+                    '(timeout 6 detik). Ini bukan masalah internet '
+                    'atau VPN — coba tutup aplikasi lalu buka lagi.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: WebColors.dim, fontSize: 14),
+                  ),
+                  const SizedBox(height: 16),
+                  FilledButton(
+                    style: pinkPillStyle(),
+                    onPressed: () => unawaited(main()),
+                    child: const Text('Coba lagi'),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class AsmrApp extends StatelessWidget {
@@ -69,13 +153,11 @@ class AsmrApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Gelap saja, seperti web — tidak ada mode terang.
+    // Tema terang ala asmr.one (bukan gelap seperti web v0.4).
     return MaterialApp(
       title: 'Suara ASMR',
       debugShowCheckedModeBanner: false,
       theme: webTheme(),
-      darkTheme: webTheme(),
-      themeMode: ThemeMode.dark,
       home: HomePage(deps: deps),
     );
   }

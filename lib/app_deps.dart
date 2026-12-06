@@ -30,6 +30,16 @@ class AppDeps {
   /// Diperbarui PlayerPage lewat post-frame callback.
   final ValueNotifier<String?> activeSubtitleLine = ValueNotifier(null);
 
+  /// Permintaan pencarian katalog dari luar tab Katalog (misalnya dari
+  /// drawer Circles/Tags/VAs atau dari pill tag/VA di detail). CatalogTab
+  /// mendengarkan notifier ini; nilai null = tidak ada permintaan.
+  /// Di-set lalu dibaca sekali oleh CatalogTab (yang mengosongkannya).
+  final ValueNotifier<String?> catalogSearchRequest = ValueNotifier(null);
+
+  void requestCatalogSearch(String query) {
+    catalogSearchRequest.value = query;
+  }
+
   String streamUrlFor(String? mediaStreamUrl, String hash) {
     if (mediaStreamUrl != null && mediaStreamUrl.isNotEmpty) {
       return mediaStreamUrl;

@@ -641,7 +641,7 @@ class _SettingsTabState extends State<SettingsTab> {
             const SizedBox(height: 32),
             const Text(
               'Tentang\n'
-              'Suara ASMR v0.4.0 — proyek pribadi, bukan aplikasi resmi '
+              'Suara ASMR v0.5.0 — proyek pribadi, bukan aplikasi resmi '
               'asmr.one. Jangan dipublikasikan ke Play Store '
               '(konten dewasa R18). Dukung kreator aslinya dengan membeli '
               'karya di DLsite kalau memungkinkan.',

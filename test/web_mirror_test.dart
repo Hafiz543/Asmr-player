@@ -74,15 +74,17 @@ void main() {
   });
 
   group('Token desain web', () {
-    test('warna sama persis dengan spec web', () {
-      expect(WebColors.bg, const Color(0xFF131016));
-      expect(WebColors.surface, const Color(0xFF1E1822));
-      expect(WebColors.surface2, const Color(0xFF282030));
-      expect(WebColors.text, const Color(0xFFF5EEF2));
-      expect(WebColors.dim, const Color(0xFFA293A5));
-      expect(WebColors.border, const Color(0xFF2E2533));
-      expect(WebColors.accent, const Color(0xFFFF5D73));
-      expect(WebColors.accentDim, const Color(0xFFFF8FA0));
+    // v0.5.0: target cerminan BUKAN lagi web Suara ASMR Server (gelap
+    // + pink), melainkan situs asli asmr.one (terang + biru).
+    test('warna sama persis dengan spec asmr.one', () {
+      expect(WebColors.bg, const Color(0xFFF5F5F7));
+      expect(WebColors.surface, const Color(0xFFFFFFFF));
+      expect(WebColors.surface2, const Color(0xFFECEEF1));
+      expect(WebColors.text, const Color(0xFF1A1A1A));
+      expect(WebColors.dim, const Color(0xFF757575));
+      expect(WebColors.border, const Color(0xFFE0E0E0));
+      expect(WebColors.accent, const Color(0xFF2196F3));
+      expect(WebColors.accentDim, const Color(0xFF1565C0));
     });
   });
 
@@ -273,10 +275,10 @@ void main() {
     });
   });
 
-  group('Versi v0.4.0', () {
+  group('Versi v0.5.0', () {
     test('konstanta update checker cocok dengan pubspec', () {
-      expect(kAppVersion, '0.4.0');
-      expect(kAppBuildNumber, 4);
+      expect(kAppVersion, '0.5.0');
+      expect(kAppBuildNumber, 5);
     });
   });
 }

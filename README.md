@@ -13,6 +13,88 @@ subtitle terjemahan Jepang → Indonesia.
 > Repo ini dibuat **publik** oleh Fiz pada 2026-12-06 supaya Cek
 > Pembaruan bisa jalan tanpa login (sebelumnya private).
 
+## Fitur v0.5.0 (baru di v0.5.0, dari v0.4.0)
+
+> **Koreksi target:** v0.4.0 meniru *web Suara ASMR Server* (buatan
+> sendiri, gelap + pink) — itu target yang SALAH. v0.5.0 meniru **situs
+> asli asmr.one ("ASMR Online", Kikoeru)** yang diverifikasi langsung
+> 2026-12-07: tema TERANG, header biru, drawer kiri.
+
+- **Tema terang ala asmr.one** — latar abu sangat muda (`#f5f5f7`),
+  kartu putih, header biru terang (`#2196f3`), teks hitam, teks
+  sekunder abu-abu, tombol biru/cyan/hijau/abu-abu gelap, pill tag
+  abu-abu muda, pill VA hijau & oranye. Font Sora tetap dibundel
+  base64 di kode (file `.ttf` tidak bisa di-push lewat API).
+- **Header biru "Kikoeru"** — tombol hamburger "Menu" di kiri, ikon
+  search + pemilih "Lang" di kanan. Ketuk search membuka field teks
+  putih + link "Advanced search" (`$tag:` / `$circle:` / `$va:`).
+- **Drawer kiri** — Library, My Favourites, Playlists, Circles, Tags,
+  VAs, Random Play, Sleep Mode, Dark Mode (DISABLED, seperti di situs),
+  About, Settings, Sign up / Login. Circles/Tags/VAs membuka dialog
+  telusur (ketik nama atau ketuk chip dari katalog tersimpan).
+  Bar 6 tab pill tetap ada di bawah header supaya Riwayat & Unduhan
+  tetap bisa dibuka.
+- **Popular works >** — baris horizontal (kartu: cover, judul, tag,
+  nama VA — tanpa bintang/harga, seperti situs) dari karya paling
+  laris. **All works(62978)** — 20 / halaman.
+- **Sort dropdown 13 opsi situs** — Release date descending, Newest,
+  My rating descending, Release date ascending, Sales count descending,
+  Price ascending/descending, Rating descending, Review count
+  descending, RJ code descending/ascending, SFW only, Random. 5 opsi
+  didukung parameter API; sisanya diurutkan/disaring client-side dari
+  halaman yang diambil (tidak mengarang nilai). **Paginasi bernomor**
+  "1 2 … 3149" + Next Page. **Tampilan grid / list / compact**.
+- **Pemilih bahasa (Lang)** — Indonesia (default), English, 中文,
+  日本語 untuk label utama (katalog, tab, tombol); kunci yang belum
+  diterjemahkan jatuh kembali ke English. Setelan/Player tetap
+  Indonesia untuk sementara.
+- **Kartu karya ala asmr.one** — label RJ kiri atas cover, tombol "+"
+  tambah-ke-playlist kanan atas, tanggal rilis kanan bawah; di bawah
+  cover: judul 2 baris, circle abu-abu, 5 bintang + rating
+  ("4.92 (24)"), harga + penjualan ("1320 JPY Sales: 362"), badge
+  "Multi Lang." + link DLsite, pill tag abu-abu, pill VA hijau/oranye.
+  Ketuk tag/VA = cari tag/VA itu. Durasi TIDAK ditampilkan di kartu
+  karena API list tidak memberikannya (jangan mengarang).
+- **Detail karya ala asmr.one** — cover kiri + info kanan, baris meta
+  (5 bintang, "0 (0)", ikon komentar "(0)", total durasi kalau API
+  memberikannya, link DLsite), harga MERAH + "Sales: N", badge
+  "Multi Lang." + link "日本語 / 繁體中文", pill tag + tombol "+" biru,
+  pill VA. Baris aksi: ADD TO PLAYLIST (biru), PROGRESS (biru,
+  dropdown: lanjutkan dari posisi tersimpan / mulai dari awal),
+  WRITE A REVIEW (cyan, buka halaman work), DOWNLOAD (hijau, unduh
+  semua), FEEDBACK (abu-abu gelap). File browser: breadcrumb
+  "ROOT / WAV", "All files", folder "nama — N items, durasi", baris
+  track selang-seling putih/abu-abu dengan tombol play bundar BIRU +
+  durasi di bawah nama file, file subtitle `.vtt` berikon dokumen
+  biru. Tidak ada seksi deskripsi/review/related (situs pun tidak ada).
+- **PERBAIKAN REGRESI tanpa VPN (penyebab v0.4):** `await
+  loadSoraFonts()` sebelum `runApp()` dihapus — FontLoader.load()
+  menggantung di HP Fiz dan menahan frame pertama (gejala sama seperti
+  splash nyangkut v0.1/v0.2). Sekarang font dimuat fire-and-forget
+  dengan timeout keras 2 detik (juga di dalam `loadSoraFonts`), audio
+  background tetap fire-and-forget, dan SATU-SATUNYA yang di-await
+  sebelum `runApp` adalah `AppStore.load()` (SharedPreferences lokal)
+  dengan timeout 3 detik + satu retry; kalau dua-duanya gagal, aplikasi
+  tetap dibuka ke layar error jujur + tombol "Coba lagi" — bukan splash
+  nyangkut. Home langsung me-render shell terang (header biru, menu,
+  search, sort, Popular + All works) dengan skeleton + kartu error +
+  "Coba lagi" walau tanpa internet/VPN dan tanpa cache sama sekali.
+- Semua yang dijaga dari v0.4 tetap ada: terjemahan offline ML Kit,
+  Cek Pembaruan, backup JSON `suara-asmr` v1 (token tidak ikut
+  diekspor), tab Unduhan (file tersimpan, putar offline), playlist /
+  riwayat / favorit, trim, sleep timer, kecepatan.
+
+Yang TIDAK bisa 100% sama dengan asmr.one (jujur): durasi track hanya
+tampil kalau API memberikannya (field `duration` di node track —
+sejauh ini tidak terlihat di respons list, jadi kartu/detail umumnya
+tidak menampilkan durasi); "My rating" hanya terurut kalau user sudah
+login dan API mengembalikan `userRating`; halaman protest situs
+("remember, no english") TIDAK ditiru — itu perilaku situs sendiri,
+bukan UI; unduh potongan WAV hanya bisa dari file WAV yang sudah
+diunduh (Dart tidak bisa decode MP3/M4A ke PCM); nama akun hanya
+tampil kalau server mengembalikannya; badge SUB / "Multi Lang." hanya
+kalau karya diketahui ber-subtitle.
+
 ## Fitur v0.4.0 (baru di v0.4.0, dari v0.3.0)
 
 - **Tampilan APK kini mirip web Suara ASMR Server ("beneran mirip 100%"

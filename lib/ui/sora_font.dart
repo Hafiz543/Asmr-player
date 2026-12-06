@@ -3,6 +3,7 @@
 // jadi .ttf di assets/fonts tidak ikut ke repo dan tidak bisa
 // dideklarasikan di pubspec. Base64 adalah teks, jadi ikut
 // ter-push, dan FontLoader memuatnya offline tanpa jaringan.
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/services.dart';
@@ -1733,6 +1734,11 @@ const String _kSoraBold =
 
 /// Muat semua bobot Sora ke font family "Sora". Gagal -> false,
 /// aplikasi tetap jalan dengan font sistem.
+///
+/// PENTING (v0.5.0): pemuatan ini TIDAK BOLEH memblokir frame pertama.
+/// `FontLoader.load()` pernah menggantung di HP Fiz sehingga aplikasi
+/// nyangkut di splash — karena itu ada timeout keras 2 detik di sini,
+/// dan main() juga memanggilnya tanpa await (fire-and-forget).
 Future<bool> loadSoraFonts() async {
   try {
     final loader = FontLoader('Sora');
@@ -1740,7 +1746,12 @@ Future<bool> loadSoraFonts() async {
     loader.addFont(Future.value(ByteData.view(base64Decode(_kSoraMedium).buffer)));
     loader.addFont(Future.value(ByteData.view(base64Decode(_kSoraSemiBold).buffer)));
     loader.addFont(Future.value(ByteData.view(base64Decode(_kSoraBold).buffer)));
-    await loader.load();
+    await loader.load().timeout(
+      const Duration(seconds: 2),
+      onTimeout: () {
+        throw TimeoutException('loadSoraFonts timeout');
+      },
+    );
     return true;
   } catch (_) {
     return false;

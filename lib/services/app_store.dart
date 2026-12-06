@@ -70,6 +70,30 @@ class AppStore extends ChangeNotifier {
   bool get onlySubtitle => _prefs.getBool('only_subtitle') ?? false;
   Future<void> setOnlySubtitle(bool v) => _prefs.setBool('only_subtitle', v);
 
+  /// Bahasa UI (pemilih "Lang" ala asmr.one): 'id' (default),
+  /// 'en', 'zh', 'ja'. Perubahan memicu notifyListeners supaya
+  /// Beranda langsung me-render ulang labelnya.
+  String get uiLang {
+    final v = _prefs.getString('ui_lang') ?? 'id';
+    return (v == 'en' || v == 'zh' || v == 'ja') ? v : 'id';
+  }
+
+  Future<void> setUiLang(String v) async {
+    await _prefs.setString('ui_lang', v);
+    notifyListeners();
+  }
+
+  /// Tampilan katalog ala asmr.one: 'grid' | 'list' | 'compact'.
+  String get catalogView {
+    final v = _prefs.getString('catalog_view') ?? 'grid';
+    return (v == 'list' || v == 'compact') ? v : 'grid';
+  }
+
+  Future<void> setCatalogView(String v) async {
+    await _prefs.setString('catalog_view', v);
+    notifyListeners();
+  }
+
   /// Skala font subtitle ala web: 0.8–1.6 (80–160%), default 1.0.
   /// subtitleSize lama dipertahankan sebagai turunan (16 * skala) supaya
   /// kode lama yang membacanya tidak rusak.

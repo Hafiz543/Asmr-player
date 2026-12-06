@@ -1,4 +1,4 @@
-// Mini player + full player ala web Suara ASMR Server:
+// Mini player + full player (tema terang ala asmr.one):
 // mini player fixed bottom (progress bar accent di tepi atas, baris
 // subtitle aktif sebagai baris kedua, sisa sleep timer, X untuk stop),
 // full player overlay (cover 320px, slider custom, transport, pill

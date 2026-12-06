@@ -31,6 +31,7 @@ class Work {
     this.nsfw = false,
     this.progress,
     this.hasSubtitle = false,
+    this.userRating,
   });
 
   final int id;
@@ -45,6 +46,10 @@ class Work {
   final int? reviewCount;
   final bool nsfw;
   final String? progress;
+
+  /// Rating yang diberikan user yang sedang login (dipakai urutan
+  /// "My rating descending" ala asmr.one). Null kalau tidak ada.
+  final double? userRating;
 
   /// Karya diketahui punya subtitle (dari filter "Bersubtitle saja" /
   /// field API). Default false — jangan klaim SUB kalau belum tahu.
@@ -70,6 +75,7 @@ class Work {
         'nsfw': nsfw,
         'progress': progress,
         'has_subtitle': hasSubtitle,
+        'userRating': userRating,
       };
 
   factory Work.fromJson(Map<String, dynamic> json) {
@@ -114,6 +120,7 @@ class Work {
       hasSubtitle: json['has_subtitle'] == true ||
           json['subtitle'] == 1 ||
           json['subtitle'] == true,
+      userRating: asDouble(json['userRating']),
     );
   }
 }
@@ -152,6 +159,7 @@ class TrackNode {
     this.mediaStreamUrl,
     this.mediaDownloadUrl,
     this.children = const [],
+    this.durationSeconds,
   });
 
   final String type; // folder | audio | text | image | other
@@ -160,6 +168,22 @@ class TrackNode {
   final String? mediaStreamUrl;
   final String? mediaDownloadUrl;
   final List<TrackNode> children;
+
+  /// Durasi dalam detik (dari field `duration` API kalau ada — bisa
+  /// angka detik atau string "mm:ss" / "h:mm:ss"). Null kalau API
+  /// tidak memberikannya: durasi JANGAN ditebak/diisi asal.
+  final int? durationSeconds;
+
+  /// Total durasi semua audio di bawah node ini (detik), null kalau
+  /// tidak ada satu pun durasi yang diketahui.
+  int? get totalDurationSeconds {
+    final ds = allAudio
+        .map((a) => a.durationSeconds)
+        .whereType<int>()
+        .toList();
+    if (ds.isEmpty) return null;
+    return ds.fold<int>(0, (a, b) => a + b);
+  }
 
   bool get isFolder => type == 'folder';
   bool get isAudio => type == 'audio';
@@ -218,6 +242,25 @@ class TrackNode {
               .map(TrackNode.fromJson)
               .toList()
           : const [],
+      durationSeconds: _parseDuration(
+        json['duration'] ?? json['totalDuration'],
+      ),
     );
+  }
+
+  /// Parse durasi API: angka (detik) atau string "mm:ss" / "h:mm:ss".
+  static int? _parseDuration(dynamic v) {
+    if (v is num) return v.toInt();
+    if (v is String) {
+      final parts =
+          v.split(':').map((e) => int.tryParse(e.trim())).toList();
+      if (parts.any((e) => e == null)) return null;
+      final nums = parts.whereType<int>().toList();
+      if (nums.length == 2) return nums[0] * 60 + nums[1];
+      if (nums.length == 3) {
+        return nums[0] * 3600 + nums[1] * 60 + nums[2];
+      }
+    }
+    return null;
   }
 }

@@ -1,13 +1,17 @@
-// Widget bersama ala web: kartu karya, tombol pill tab, cover.
+// Widget bersama ala asmr.one asli ("ASMR Online", Kikoeru):
+// kartu karya, tombol pill tab, cover, baris list/compact, kartu populer.
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import '../app_deps.dart';
+import '../models/library.dart';
 import '../models/work.dart';
 import 'format.dart';
+import 'lang.dart';
 import 'theme.dart';
 
-/// Cover persegi dengan placeholder surface-2 + ikon saat gagal.
+/// Cover persegi dengan placeholder abu-abu + ikon saat gagal.
 Widget coverImage(
   String url, {
   double size = 48,
@@ -36,9 +40,322 @@ Widget coverImage(
   );
 }
 
-/// Kartu karya persis web: cover persegi + badge SUB kiri atas, badge
-/// RJ kanan bawah, tombol hati kanan atas, judul 2 baris, circle 1
-/// baris, meta `"<n> unduhan · ★ rating"`.
+/// URL halaman karya di DLsite (pola resmi: product_id=RJxxxxxxxx).
+String dlsiteUrl(Work work) =>
+    'https://www.dlsite.com/maniax/work/=/product_id/${work.rjCode}.html';
+
+Future<void> openDlsite(BuildContext context, Work work) async {
+  final uri = Uri.parse(dlsiteUrl(work));
+  try {
+    await launchUrl(uri, mode: LaunchMode.externalApplication);
+  } catch (_) {
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Tidak bisa membuka DLsite.')),
+      );
+    }
+  }
+}
+
+/// Label gelap transparan di atas cover (kode RJ / tanggal rilis).
+Widget _coverLabel(String text, {IconData? icon}) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.7),
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 11, color: Colors.white),
+            const SizedBox(width: 2),
+          ],
+          Text(
+            text,
+            style: const TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              color: Colors.white,
+            ),
+          ),
+        ],
+      ),
+    );
+
+/// 5 bintang ala asmr.one: bintang terisi sesuai rating (dibulatkan),
+/// sisanya outline. Tanpa rating: 5 outline + "(0)".
+Widget ratingStars(Work work, {double size = 13}) {
+  final rating = work.rateAverage;
+  final filled = rating == null ? 0 : rating.round().clamp(0, 5);
+  return Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Row(
+        mainAxisSize: MainAxisSize.min,
+        children: List.generate(5, (i) {
+          return Icon(
+            i < filled ? Icons.star : Icons.star_border,
+            size: size,
+            color: rating == null ? WebColors.dim : WebColors.star,
+          );
+        }),
+      ),
+      const SizedBox(width: 4),
+      Text(
+        rating == null
+            ? '0 (0)'
+            : '${rating.toStringAsFixed(2)} (${work.reviewCount ?? 0})',
+        style: bodyStyle(size: 12, color: WebColors.dim),
+      ),
+    ],
+  );
+}
+
+/// Pill tag abu-abu muda ala asmr.one. Ketuk = cari tag itu.
+Widget tagPill(BuildContext context, AppDeps deps, NamedRef tag) =>
+    GestureDetector(
+      onTap: () => deps.requestCatalogSearch('\$tag:${tag.name}'),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: WebColors.tagBg,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          tag.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: bodyStyle(size: 11, color: WebColors.text),
+        ),
+      ),
+    );
+
+/// Pill VA ala asmr.one: hijau untuk VA pertama, oranye untuk sisanya.
+/// Ketuk = cari VA itu.
+Widget vaPill(BuildContext context, AppDeps deps, NamedRef va, int index) =>
+    GestureDetector(
+      onTap: () => deps.requestCatalogSearch('\$va:${va.name}'),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+        decoration: BoxDecoration(
+          color: index == 0 ? WebColors.vaGreen : WebColors.vaOrange,
+          borderRadius: BorderRadius.circular(999),
+        ),
+        child: Text(
+          va.name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            fontSize: 11,
+            fontWeight: FontWeight.w600,
+            color: Colors.white,
+          ),
+        ),
+      ),
+    );
+
+/// Badge "Multi Lang." outline biru ala asmr.one. Hanya tampil kalau
+/// karya diketahui punya subtitle — jangan klaim kalau belum tahu.
+Widget multiLangBadge() => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        border: Border.all(color: WebColors.accent),
+        borderRadius: BorderRadius.circular(4),
+      ),
+      child: const Text(
+        'Multi Lang.',
+        style: TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: WebColors.accent,
+        ),
+      ),
+    );
+
+/// Tombol "+" tambah-ke-playlist di atas cover (ikon list + plus),
+/// seperti di asmr.one. Menambah SEMUA track audio karya itu ke
+/// playlist yang dipilih (track diambil dulu dari API).
+Future<void> showAddWorkToPlaylistSheet(
+  BuildContext context,
+  AppDeps deps,
+  Work work,
+) async {
+  List<TrackNode> audios = const [];
+  try {
+    final roots = await deps.api.getTracks(work.id);
+    audios = roots.expand((r) => r.allAudio).toList();
+  } catch (_) {
+    audios = const [];
+  }
+  if (!context.mounted) return;
+  if (audios.isEmpty) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Tidak ada track audio yang bisa ditambahkan.'),
+      ),
+    );
+    return;
+  }
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: WebColors.surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (sheetContext) {
+      final nameController = TextEditingController();
+      return StatefulBuilder(
+        builder: (context, setSheetState) {
+          final playlists = deps.store.playlists;
+          return Padding(
+            padding: EdgeInsets.only(
+              left: 20,
+              right: 20,
+              top: 20,
+              bottom: MediaQuery.of(context).viewInsets.bottom + 20,
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        tr(deps.store.uiLang, 'addToPlaylist'),
+                        style: soraStyle(size: 16, weight: FontWeight.bold),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close),
+                      color: WebColors.dim,
+                      onPressed: () => Navigator.of(context).pop(),
+                    ),
+                  ],
+                ),
+                Text(
+                  '${work.title} · ${audios.length} track',
+                  style: bodyStyle(size: 14, color: WebColors.dim),
+                ),
+                const SizedBox(height: 12),
+                ConstrainedBox(
+                  constraints: const BoxConstraints(maxHeight: 256),
+                  child: ListView(
+                    shrinkWrap: true,
+                    children: playlists.isEmpty
+                        ? const [
+                            Text(
+                              'Belum ada playlist. Buat di bawah.',
+                              style: TextStyle(
+                                color: WebColors.dim,
+                                fontSize: 14,
+                              ),
+                            ),
+                          ]
+                        : playlists.map((pl) {
+                            return ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              leading: const Icon(
+                                Icons.queue_music,
+                                color: WebColors.accent,
+                              ),
+                              title: Text(pl.name),
+                              subtitle: Text('${pl.tracks.length} track'),
+                              trailing: const Icon(Icons.add),
+                              onTap: () async {
+                                var added = 0;
+                                for (final t in audios) {
+                                  final ok =
+                                      await deps.store.addTrackToPlaylist(
+                                    pl.id,
+                                    PlaylistTrack(
+                                      workId: work.id,
+                                      workTitle: work.title,
+                                      trackHash: t.hash,
+                                      trackTitle: t.title,
+                                      durationMs: t.durationSeconds != null
+                                          ? t.durationSeconds! * 1000
+                                          : null,
+                                    ),
+                                  );
+                                  if (ok) added++;
+                                }
+                                if (sheetContext.mounted) {
+                                  ScaffoldMessenger.of(sheetContext)
+                                      .showSnackBar(
+                                    SnackBar(
+                                      content: Text(
+                                        added > 0
+                                            ? '$added track ditambahkan ke "${pl.name}".'
+                                            : 'Semua track sudah ada di "${pl.name}".',
+                                      ),
+                                    ),
+                                  );
+                                  Navigator.of(sheetContext).pop();
+                                }
+                              },
+                            );
+                          }).toList(),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: nameController,
+                        decoration: const InputDecoration(
+                          hintText: 'Playlist baru…',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton(
+                      style: pinkPillStyle(),
+                      onPressed: () async {
+                        final name = nameController.text.trim();
+                        if (name.isEmpty) return;
+                        final pl =
+                            await deps.store.createPlaylist(name);
+                        for (final t in audios) {
+                          await deps.store.addTrackToPlaylist(
+                            pl.id,
+                            PlaylistTrack(
+                              workId: work.id,
+                              workTitle: work.title,
+                              trackHash: t.hash,
+                              trackTitle: t.title,
+                              durationMs: t.durationSeconds != null
+                                  ? t.durationSeconds! * 1000
+                                  : null,
+                            ),
+                          );
+                        }
+                        if (sheetContext.mounted) {
+                          Navigator.of(sheetContext).pop();
+                        }
+                      },
+                      child: const Text('+ Buat & tambah'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          );
+        },
+      );
+    },
+  );
+}
+
+/// Kartu karya ala asmr.one (grid "All works"):
+/// cover persegi + label RJ kiri atas + tombol + kanan atas + tanggal
+/// rilis kanan bawah; di bawahnya judul 2 baris, circle abu-abu,
+/// 5 bintang + rating, harga + penjualan, badge Multi Lang. + link
+/// DLsite, pill tag, pill VA. Hanya field yang datanya ada yang
+/// ditampilkan — durasi tidak ada di API list, jadi tidak ditampilkan.
 class WorkCard extends StatelessWidget {
   const WorkCard({
     super.key,
@@ -53,15 +370,8 @@ class WorkCard extends StatelessWidget {
   final VoidCallback onTap;
   final VoidCallback? onFavoriteChanged;
 
-  /// Apakah karya ini punya subtitle? API tidak selalu mengirim flag —
-  /// heuristik lama: tidak ada field subtitle di list, jadi SUB hanya
-  /// muncul kalau karya ada di hasil filter subtitle / diketahui dari
-  /// detail. Kartu menerima [hasSubtitle] lewat work yang sudah
-  /// diperkaya; default false (jujur: jangan klaim SUB kalau belum tahu).
   @override
   Widget build(BuildContext context) {
-    // Dengarkan AppStore supaya ikon hati langsung berubah saat di-toggle
-    // dari kartu mana pun (tanpa menunggu rebuild halaman).
     return AnimatedBuilder(
       animation: deps.store,
       builder: (context, _) {
@@ -74,7 +384,7 @@ class WorkCard extends StatelessWidget {
   Widget _buildCard(BuildContext context, bool fav) {
     return InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: BorderRadius.circular(8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -83,7 +393,7 @@ class WorkCard extends StatelessWidget {
             child: Stack(
               children: [
                 ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: BorderRadius.circular(8),
                   child: CachedNetworkImage(
                     imageUrl: deps.api.coverUrl(work.idPadded),
                     fit: BoxFit.cover,
@@ -106,86 +416,35 @@ class WorkCard extends StatelessWidget {
                     ),
                   ),
                 ),
-                // Badge SUB (hanya kalau karya diketahui ber-subtitle).
-                if (work.hasSubtitle)
-                  Positioned(
-                    left: 6,
-                    top: 6,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 6,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.7),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.closed_caption,
-                            size: 11,
-                            color: Colors.white,
-                          ),
-                          SizedBox(width: 2),
-                          Text(
-                            'SUB',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.bold,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-                // Badge RJ kanan bawah.
                 Positioned(
-                  right: 6,
-                  bottom: 6,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 6,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.7),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      work.rjCode,
-                      style: const TextStyle(
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
-                      ),
-                    ),
-                  ),
+                  left: 6,
+                  top: 6,
+                  child: _coverLabel(work.rjCode),
                 ),
-                // Tombol hati kanan atas.
+                if (work.release != null)
+                  Positioned(
+                    right: 6,
+                    bottom: 6,
+                    child: _coverLabel(work.release!),
+                  ),
                 Positioned(
                   right: 6,
                   top: 6,
                   child: GestureDetector(
-                    onTap: () async {
-                      await deps.store.setFavorite(work, !fav);
-                      onFavoriteChanged?.call();
-                    },
+                    onTap: () =>
+                        showAddWorkToPlaylistSheet(context, deps, work),
                     child: Container(
                       width: 32,
                       height: 32,
                       decoration: BoxDecoration(
-                        color: fav
-                            ? WebColors.accent
-                            : Colors.black.withValues(alpha: 0.6),
+                        color: Colors.white.withValues(alpha: 0.9),
                         shape: BoxShape.circle,
+                        border: Border.all(color: WebColors.border),
                       ),
-                      child: Icon(
-                        fav ? Icons.favorite : Icons.favorite_border,
-                        size: 17,
-                        color: Colors.white,
+                      child: const Icon(
+                        Icons.playlist_add,
+                        size: 18,
+                        color: WebColors.text,
                       ),
                     ),
                   ),
@@ -194,11 +453,32 @@ class WorkCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 6),
-          Text(
-            work.title,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: soraStyle(size: 14, weight: FontWeight.w600),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  work.title,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: soraStyle(size: 14, weight: FontWeight.w600),
+                ),
+              ),
+              GestureDetector(
+                onTap: () async {
+                  await deps.store.setFavorite(work, !fav);
+                  onFavoriteChanged?.call();
+                },
+                child: Padding(
+                  padding: const EdgeInsets.only(left: 4),
+                  child: Icon(
+                    fav ? Icons.favorite : Icons.favorite_border,
+                    size: 18,
+                    color: fav ? WebColors.priceRed : WebColors.dim,
+                  ),
+                ),
+              ),
+            ],
           ),
           if (work.circle != null)
             Text(
@@ -207,24 +487,353 @@ class WorkCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: bodyStyle(size: 12, color: WebColors.dim),
             ),
-          Text(
-            [
-              if (work.dlCount != null)
-                '${formatIdNumber(work.dlCount!)} unduhan',
-              if (work.rateAverage != null)
-                '★ ${work.rateAverage!.toStringAsFixed(2)}',
-            ].join(' · '),
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: bodyStyle(size: 12, color: WebColors.dim),
+          const SizedBox(height: 2),
+          ratingStars(work),
+          if (work.price != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(
+                '${formatIdNumber(work.price!)} JPY'
+                '${work.dlCount != null ? '  Sales: ${formatIdNumber(work.dlCount!)}' : ''}',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: bodyStyle(size: 12, weight: FontWeight.w600),
+              ),
+            ),
+          Padding(
+            padding: const EdgeInsets.only(top: 4),
+            child: Row(
+              children: [
+                if (work.hasSubtitle) multiLangBadge(),
+                if (work.hasSubtitle) const SizedBox(width: 6),
+                GestureDetector(
+                  onTap: () => openDlsite(context, work),
+                  child: const Text(
+                    'DLsite',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                      color: WebColors.accent,
+                      decoration: TextDecoration.underline,
+                    ),
+                  ),
+                ),
+              ],
+            ),
           ),
+          if (work.tags.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 6),
+              child: Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: work.tags
+                    .take(3)
+                    .map((t) => tagPill(context, deps, t))
+                    .toList(),
+              ),
+            ),
+          if (work.vas.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Wrap(
+                spacing: 4,
+                runSpacing: 4,
+                children: work.vas
+                    .take(2)
+                    .toList()
+                    .asMap()
+                    .entries
+                    .map((e) => vaPill(context, deps, e.value, e.key))
+                    .toList(),
+              ),
+            ),
         ],
       ),
     );
   }
 }
 
+/// Baris tampilan list ala asmr.one: cover kiri + info kanan.
+class WorkListRow extends StatelessWidget {
+  const WorkListRow({
+    super.key,
+    required this.deps,
+    required this.work,
+    required this.onTap,
+  });
+
+  final AppDeps deps;
+  final Work work;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Stack(
+              children: [
+                coverImage(
+                  deps.api.coverUrl(work.idPadded),
+                  size: 96,
+                  radius: 8,
+                ),
+                Positioned(
+                  left: 4,
+                  top: 4,
+                  child: _coverLabel(work.rjCode),
+                ),
+              ],
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    work.title,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: soraStyle(size: 14, weight: FontWeight.w600),
+                  ),
+                  if (work.circle != null)
+                    Text(
+                      work.circle!.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: bodyStyle(size: 12, color: WebColors.dim),
+                    ),
+                  const SizedBox(height: 2),
+                  ratingStars(work),
+                  if (work.price != null)
+                    Text(
+                      '${formatIdNumber(work.price!)} JPY'
+                      '${work.dlCount != null ? '  Sales: ${formatIdNumber(work.dlCount!)}' : ''}',
+                      style: bodyStyle(size: 12, weight: FontWeight.w600),
+                    ),
+                  if (work.tags.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        children: work.tags
+                            .take(4)
+                            .map((t) => tagPill(context, deps, t))
+                            .toList(),
+                      ),
+                    ),
+                  if (work.vas.isNotEmpty)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 4),
+                      child: Wrap(
+                        spacing: 4,
+                        runSpacing: 4,
+                        children: work.vas
+                            .take(2)
+                            .toList()
+                            .asMap()
+                            .entries
+                            .map((e) => vaPill(context, deps, e.value, e.key))
+                            .toList(),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            Column(
+              children: [
+                IconButton(
+                  icon: Icon(
+                    deps.store.isFavorite(work.id)
+                        ? Icons.favorite
+                        : Icons.favorite_border,
+                    color: deps.store.isFavorite(work.id)
+                        ? WebColors.priceRed
+                        : WebColors.dim,
+                  ),
+                  onPressed: () => deps.store.setFavorite(
+                    work,
+                    !deps.store.isFavorite(work.id),
+                  ),
+                ),
+                IconButton(
+                  icon: const Icon(Icons.playlist_add),
+                  color: WebColors.dim,
+                  onPressed: () =>
+                      showAddWorkToPlaylistSheet(context, deps, work),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Baris compact ala asmr.one: cover kecil + judul 1 baris + meta.
+class WorkCompactRow extends StatelessWidget {
+  const WorkCompactRow({
+    super.key,
+    required this.deps,
+    required this.work,
+    required this.onTap,
+  });
+
+  final AppDeps deps;
+  final Work work;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 6),
+        child: Row(
+          children: [
+            coverImage(deps.api.coverUrl(work.idPadded), size: 48, radius: 6),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    work.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: soraStyle(size: 13, weight: FontWeight.w600),
+                  ),
+                  Text(
+                    [
+                      work.rjCode,
+                      if (work.circle != null) work.circle!.name,
+                      if (work.rateAverage != null)
+                        '★ ${work.rateAverage!.toStringAsFixed(2)}',
+                    ].join(' · '),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: bodyStyle(size: 12, color: WebColors.dim),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.play_arrow),
+              color: WebColors.accent,
+              onPressed: onTap,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Kartu "Popular works" ala asmr.one: cover, judul, tag, nama VA —
+/// TANPA bintang/harga (seperti situs).
+class PopularWorkCard extends StatelessWidget {
+  const PopularWorkCard({
+    super.key,
+    required this.deps,
+    required this.work,
+    required this.onTap,
+  });
+
+  final AppDeps deps;
+  final Work work;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: SizedBox(
+        width: 180,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 1,
+              child: Stack(
+                children: [
+                  ClipRRect(
+                    borderRadius: BorderRadius.circular(8),
+                    child: CachedNetworkImage(
+                      imageUrl: deps.api.coverUrl(work.idPadded),
+                      fit: BoxFit.cover,
+                      width: double.infinity,
+                      height: double.infinity,
+                      placeholder: (context, _) => Container(
+                        color: WebColors.surface2,
+                        child: const Center(
+                          child: Icon(Icons.image, color: WebColors.dim),
+                        ),
+                      ),
+                      errorWidget: (context, _, _) => Container(
+                        color: WebColors.surface2,
+                        child: const Center(
+                          child: Icon(
+                            Icons.image_not_supported,
+                            color: WebColors.dim,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  Positioned(
+                    left: 6,
+                    top: 6,
+                    child: _coverLabel(work.rjCode),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              work.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: soraStyle(size: 13, weight: FontWeight.w600),
+            ),
+            if (work.tags.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Wrap(
+                  spacing: 4,
+                  runSpacing: 4,
+                  children: work.tags
+                      .take(2)
+                      .map((t) => tagPill(context, deps, t))
+                      .toList(),
+                ),
+              ),
+            if (work.vas.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: Text(
+                  work.vas.map((v) => v.name).join(', '),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: bodyStyle(size: 12, color: WebColors.dim),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 /// Satu tombol pill di bar navigasi tab (ikon 17px + label 14px).
+/// Di tema terang: aktif = biru, tidak aktif = putih + border abu.
 class PillTabButton extends StatelessWidget {
   const PillTabButton({
     super.key,
@@ -255,7 +864,11 @@ class PillTabButton extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 17, color: active ? Colors.white : WebColors.dim),
+            Icon(
+              icon,
+              size: 17,
+              color: active ? Colors.white : WebColors.dim,
+            ),
             const SizedBox(width: 6),
             Text(
               label,
@@ -284,7 +897,7 @@ Widget emptyState(String text) => Center(
       ),
     );
 
-/// Tombol pill pink / surface sebaris.
+/// Tombol pill biru / putih sebaris.
 Widget pinkButton(String label, VoidCallback? onTap, {bool loading = false}) =>
     FilledButton(
       style: pinkPillStyle(),

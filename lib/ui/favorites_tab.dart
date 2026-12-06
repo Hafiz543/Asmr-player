@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../app_deps.dart';
 import 'detail_page.dart';
+import 'theme.dart';
 import 'widgets.dart';
 
 class FavoritesTab extends StatelessWidget {
@@ -25,7 +26,7 @@ class FavoritesTab extends StatelessWidget {
                   'Belum ada favorit. Ketuk ikon hati pada work untuk '
                   'menyimpannya di sini.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(color: Color(0xFFA293A5), fontSize: 14),
+                  style: TextStyle(color: WebColors.dim, fontSize: 14),
                 ),
               ),
             ],
@@ -36,11 +37,13 @@ class FavoritesTab extends StatelessWidget {
           children: [
             LayoutBuilder(
               builder: (context, constraints) {
-                final cols = constraints.maxWidth >= 900
-                    ? 4
-                    : constraints.maxWidth >= 600
-                        ? 3
-                        : 2;
+                final cols = constraints.maxWidth >= 1200
+                    ? 6
+                    : constraints.maxWidth >= 900
+                        ? 4
+                        : constraints.maxWidth >= 600
+                            ? 3
+                            : 2;
                 return GridView.builder(
                   shrinkWrap: true,
                   physics: const NeverScrollableScrollPhysics(),
@@ -48,7 +51,7 @@ class FavoritesTab extends StatelessWidget {
                     crossAxisCount: cols,
                     mainAxisSpacing: 16,
                     crossAxisSpacing: 16,
-                    childAspectRatio: 0.62,
+                    childAspectRatio: 0.5,
                   ),
                   itemCount: works.length,
                   itemBuilder: (context, i) {

@@ -1,5 +1,11 @@
-// Tab Katalog ala web: search bar sticky, sort segmented, toggle
-// "Bersubtitle saja", hitungan work, grid 2 kolom, tombol "Muat lagi".
+// Tab Katalog ala asmr.one asli ("ASMR Online", Kikoeru):
+// - "Popular works >": baris horizontal 6 kartu (tanpa bintang/harga).
+// - "All works(62978)": sort dropdown (13 opsi situs), pemilih tampilan
+//   grid/list/compact, "20 / page", paginasi bernomor + Next Page.
+// - Search bar + "Advanced search", toggle "Bersubtitle saja".
+// - Offline-first v0.3/v0.5 dipertahankan: katalog tersimpan tampil
+//   dulu, shell terang + skeleton + kartu error + "Coba lagi" kalau
+//   tanpa internet/VPN — tidak pernah layar hitam/blank.
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
@@ -7,6 +13,8 @@ import '../app_deps.dart';
 import '../models/work.dart';
 import 'detail_page.dart';
 import 'format.dart';
+import 'lang.dart';
+import 'sort_options.dart';
 import 'theme.dart';
 import 'widgets.dart';
 
@@ -20,19 +28,22 @@ class CatalogTab extends StatefulWidget {
 
 class _CatalogTabState extends State<CatalogTab> {
   final List<Work> _works = [];
+  List<Work> _popular = [];
   int _page = 1;
   int _total = 0;
   bool _loading = false;
-  bool _loadingMore = false;
   String? _error;
   bool _isOffline = false;
   bool _showingCached = false;
-  String _order = 'create_date';
+  CatalogSort _sort = CatalogSort.newest;
   final _searchController = TextEditingController();
   bool _searching = false;
   bool _onlySubtitle = false;
 
   AppDeps get deps => widget.deps;
+  String get _lang => deps.store.uiLang;
+  String _t(String key) => tr(_lang, key);
+  int get _totalPages => totalPagesFor(_total, 20);
 
   @override
   void initState() {
@@ -40,6 +51,7 @@ class _CatalogTabState extends State<CatalogTab> {
     _searchController.addListener(() {
       if (mounted) setState(() {});
     });
+    deps.catalogSearchRequest.addListener(_onExternalSearch);
     _onlySubtitle = deps.store.onlySubtitle;
     final cached = deps.store.cachedWorks;
     if (cached.isNotEmpty) {
@@ -48,35 +60,66 @@ class _CatalogTabState extends State<CatalogTab> {
       _showingCached = true;
       _isOffline = true;
     }
-    _load(reset: true);
+    _loadPage(1);
+    _loadPopular();
   }
 
   @override
   void dispose() {
+    deps.catalogSearchRequest.removeListener(_onExternalSearch);
     _searchController.dispose();
     super.dispose();
   }
 
-  Future<void> _load({required bool reset}) async {
-    if (reset) {
-      setState(() {
-        _loading = true;
-        _error = null;
-        _page = 1;
-      });
-    }
+  void _onExternalSearch() {
+    final q = deps.catalogSearchRequest.value;
+    if (q == null || q.isEmpty) return;
+    deps.catalogSearchRequest.value = null;
+    _searchController.text = q;
+    setState(() => _searching = true);
+    _loadPage(1);
+  }
+
+  Future<void> _loadPopular() async {
     try {
-      final page = await _fetchPage(1);
+      final page = await deps.api.getWorks(
+        page: 1,
+        pageSize: 20,
+        order: 'dl_count',
+        sort: 'desc',
+      );
       if (!mounted) return;
-      if (reset && !_searching) {
-        await deps.store.saveCachedWorks(page.works, page.totalCount);
+      setState(() => _popular = page.works.take(12).toList());
+    } catch (_) {
+      // Popular gagal dimuat: sembunyikan seksi, bukan error.
+    }
+  }
+
+  Future<void> _loadPage(int page) async {
+    setState(() {
+      _loading = true;
+      _error = null;
+      _page = page;
+    });
+    try {
+      var result = await _fetchPage(page);
+      if (!mounted) return;
+      // Urutan client-side / filter SFW (tidak didukung parameter API).
+      final apiOrder = apiOrderFor(_sort);
+      if (apiOrder == null && !_searching) {
+        result = WorksPage(
+          works: clientSort(result.works, _sort),
+          totalCount: result.totalCount,
+        );
+      }
+      if (page == 1 && !_searching && _sort == CatalogSort.newest) {
+        await deps.store.saveCachedWorks(result.works, result.totalCount);
       }
       setState(() {
         _works
           ..clear()
-          ..addAll(page.works);
-        _total = page.totalCount;
-        _page = 1;
+          ..addAll(result.works);
+        _total = result.totalCount;
         _loading = false;
         _isOffline = false;
         _showingCached = false;
@@ -100,32 +143,16 @@ class _CatalogTabState extends State<CatalogTab> {
     }
   }
 
-  Future<void> _loadMore() async {
-    if (_loadingMore || _works.length >= _total) return;
-    setState(() => _loadingMore = true);
-    try {
-      final page = await _fetchPage(_page + 1);
-      if (!mounted) return;
-      setState(() {
-        _works.addAll(page.works);
-        _total = page.totalCount;
-        _page += 1;
-        _loadingMore = false;
-      });
-    } catch (_) {
-      if (!mounted) return;
-      setState(() => _loadingMore = false);
-    }
-  }
-
   Future<WorksPage> _fetchPage(int page) {
     final q = _searchController.text.trim();
     if (_searching && q.isNotEmpty) {
       return deps.api.search(q, page: page, onlySubtitle: _onlySubtitle);
     }
+    final apiOrder = apiOrderFor(_sort);
     return deps.api.getWorks(
       page: page,
-      order: _order,
+      order: apiOrder?.$1 ?? 'create_date',
+      sort: apiOrder?.$2 ?? 'desc',
       onlySubtitle: _onlySubtitle,
     );
   }
@@ -150,18 +177,18 @@ class _CatalogTabState extends State<CatalogTab> {
     return 'Tidak ada koneksi internet. Periksa jaringanmu, lalu coba lagi.';
   }
 
-  void _applySort(String order) {
+  void _applySort(CatalogSort sort) {
     setState(() {
-      _order = order;
+      _sort = sort;
       _searching = false;
       _searchController.clear();
     });
-    _load(reset: true);
+    _loadPage(1);
   }
 
   void _doSearch(String q) {
     setState(() => _searching = q.trim().isNotEmpty);
-    _load(reset: true);
+    _loadPage(1);
   }
 
   void _openDetail(Work work) {
@@ -172,69 +199,60 @@ class _CatalogTabState extends State<CatalogTab> {
 
   @override
   Widget build(BuildContext context) {
-    return RefreshIndicator(
-      onRefresh: () => _load(reset: true),
-      color: WebColors.accent,
-      backgroundColor: WebColors.surface,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 160),
-        children: [
-          _buildSearchBar(),
-          const SizedBox(height: 12),
-          _buildSortRow(),
-          const SizedBox(height: 8),
-          if (_searching && _searchController.text.trim().isNotEmpty)
-            Text(
-              "Hasil untuk '${_searchController.text.trim()}'",
-              style: bodyStyle(size: 14, color: WebColors.dim),
-            ),
-          Text(
-            'Pencarian lanjutan: awali kata kunci dengan \$tag:, \$circle:, '
-            'atau \$va: untuk menyaring berdasarkan tag, circle, atau '
-            'pengisi suara.',
-            style: bodyStyle(size: 12, color: WebColors.dim),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            _total > 0 ? '${formatIdNumber(_total)} work' : '',
-            style: bodyStyle(size: 14, color: WebColors.dim),
-          ),
-          const SizedBox(height: 12),
-          if (_loading && _works.isEmpty) _buildLoading(),
-          if (_error != null && _works.isEmpty) _buildErrorCard(),
-          if (!_loading && _error == null && _works.isEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 32),
-              child: Text(
-                _searching
-                    ? 'Tidak ada hasil untuk "${_searchController.text.trim()}".'
-                    : 'Katalog kosong dari asmr.one.',
-                textAlign: TextAlign.center,
-                style: bodyStyle(size: 14, color: WebColors.dim),
-              ),
-            ),
-          if (_works.isNotEmpty) ...[
-            if (_error != null) _buildOfflineBanner(),
-            _buildGrid(),
-            const SizedBox(height: 16),
-            if (_works.length < _total)
-              Center(
-                child: pinkButton(
-                  'Muat lagi',
-                  _loadMore,
-                  loading: _loadingMore,
+    final view = deps.store.catalogView;
+    return AnimatedBuilder(
+      animation: deps.store,
+      builder: (context, _) {
+        return RefreshIndicator(
+          onRefresh: () => _loadPage(1),
+          color: WebColors.accent,
+          backgroundColor: WebColors.surface,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 160),
+            children: [
+              _buildSearchBar(),
+              const SizedBox(height: 12),
+              _buildControlsRow(),
+              const SizedBox(height: 8),
+              if (_searching && _searchController.text.trim().isNotEmpty)
+                Text(
+                  "${_t('resultsFor')} '${_searchController.text.trim()}'",
+                  style: bodyStyle(size: 14, color: WebColors.dim),
                 ),
-              )
-            else if (_total > 0)
-              Center(
-                child: Text(
-                  'Semua ${_total > 0 ? formatIdNumber(_total) : ''} work sudah dimuat.',
-                  style: bodyStyle(size: 12, color: WebColors.dim),
-                ),
+              Text(
+                _t('advancedSearchHint'),
+                style: bodyStyle(size: 12, color: WebColors.dim),
               ),
-          ],
-        ],
-      ),
+              const SizedBox(height: 16),
+              if (_popular.isNotEmpty && !_searching) ...[
+                _buildPopularSection(),
+                const SizedBox(height: 20),
+              ],
+              _buildAllWorksHeader(),
+              const SizedBox(height: 12),
+              if (_loading && _works.isEmpty) _buildLoading(),
+              if (_error != null && _works.isEmpty) _buildErrorCard(),
+              if (!_loading && _error == null && _works.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 32),
+                  child: Text(
+                    _searching
+                        ? '${_t('noResults')} "${_searchController.text.trim()}".'
+                        : _t('catalogEmpty'),
+                    textAlign: TextAlign.center,
+                    style: bodyStyle(size: 14, color: WebColors.dim),
+                  ),
+                ),
+              if (_works.isNotEmpty) ...[
+                if (_error != null) _buildOfflineBanner(),
+                _buildWorksList(view),
+                const SizedBox(height: 16),
+                _buildPagination(),
+              ],
+            ],
+          ),
+        );
+      },
     );
   }
 
@@ -258,14 +276,14 @@ class _CatalogTabState extends State<CatalogTab> {
                   child: TextField(
                     controller: _searchController,
                     style: bodyStyle(size: 14),
-                    decoration: const InputDecoration(
-                      hintText:
-                          'Cari judul, circle, pengisi suara, atau kode RJ…',
+                    decoration: InputDecoration(
+                      hintText: _t('searchHint'),
                       border: InputBorder.none,
                       enabledBorder: InputBorder.none,
                       focusedBorder: InputBorder.none,
                       filled: false,
-                      contentPadding: EdgeInsets.symmetric(horizontal: 8),
+                      contentPadding:
+                          const EdgeInsets.symmetric(horizontal: 8),
                     ),
                     onSubmitted: _doSearch,
                   ),
@@ -287,63 +305,39 @@ class _CatalogTabState extends State<CatalogTab> {
         FilledButton(
           style: pinkPillStyle(),
           onPressed: () => _doSearch(_searchController.text),
-          child: const Text('Cari'),
+          child: Text(_t('search')),
         ),
       ],
     );
   }
 
-  Widget _buildSortRow() {
-    const sorts = [
-      ('create_date', 'Terbaru'),
-      ('release', 'Rilis'),
-      ('dl_count', 'Paling laris'),
-      ('rate_average_2dp', 'Rating'),
-    ];
+  /// Baris kontrol ala asmr.one: dropdown Sort + toggle subtitle +
+  /// 3 tombol tampilan (grid / list / compact).
+  Widget _buildControlsRow() {
     return Row(
       children: [
-        Expanded(
-          child: Container(
-            padding: const EdgeInsets.all(4),
-            decoration: BoxDecoration(
-              color: WebColors.surface,
-              border: Border.all(color: WebColors.border),
-              borderRadius: BorderRadius.circular(999),
-            ),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: sorts.map((s) {
-                  final active = _order == s.$1;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 4),
-                    child: GestureDetector(
-                      onTap: () => _applySort(s.$1),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 12,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: active
-                              ? WebColors.accent
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          s.$2,
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color:
-                                active ? Colors.white : WebColors.dim,
-                          ),
-                        ),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              ),
+        Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: WebColors.surface,
+            border: Border.all(color: WebColors.border),
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: DropdownButtonHideUnderline(
+            child: DropdownButton<CatalogSort>(
+              value: _sort,
+              icon: const Icon(Icons.arrow_drop_down, size: 18),
+              style: bodyStyle(size: 13, weight: FontWeight.w600),
+              dropdownColor: WebColors.surface,
+              items: CatalogSort.values.map((s) {
+                return DropdownMenuItem(
+                  value: s,
+                  child: Text(tr(_lang, sortLabelKey(s))),
+                );
+              }).toList(),
+              onChanged: (s) {
+                if (s != null) _applySort(s);
+              },
             ),
           ),
         ),
@@ -353,18 +347,15 @@ class _CatalogTabState extends State<CatalogTab> {
             final v = !_onlySubtitle;
             setState(() => _onlySubtitle = v);
             await deps.store.setOnlySubtitle(v);
-            _load(reset: true);
+            _loadPage(1);
           },
           child: Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
-              color:
-                  _onlySubtitle ? WebColors.accent : WebColors.surface,
+              color: _onlySubtitle ? WebColors.accent : WebColors.surface,
               borderRadius: BorderRadius.circular(999),
               border: Border.all(
-                color: _onlySubtitle
-                    ? WebColors.accent
-                    : WebColors.border,
+                color: _onlySubtitle ? WebColors.accent : WebColors.border,
               ),
             ),
             child: Row(
@@ -377,7 +368,7 @@ class _CatalogTabState extends State<CatalogTab> {
                 ),
                 const SizedBox(width: 4),
                 Text(
-                  'Bersubtitle saja',
+                  _t('subtitleOnly'),
                   style: TextStyle(
                     fontSize: 13,
                     fontWeight: FontWeight.w600,
@@ -388,20 +379,114 @@ class _CatalogTabState extends State<CatalogTab> {
             ),
           ),
         ),
+        const Spacer(),
+        _viewToggle(Icons.grid_view, 'grid'),
+        _viewToggle(Icons.view_list, 'list'),
+        _viewToggle(Icons.density_small, 'compact'),
+      ],
+    );
+  }
+
+  Widget _viewToggle(IconData icon, String view) {
+    final active = deps.store.catalogView == view;
+    return Padding(
+      padding: const EdgeInsets.only(left: 4),
+      child: InkWell(
+        onTap: () => deps.store.setCatalogView(view),
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.all(8),
+          decoration: BoxDecoration(
+            color: active ? WebColors.accent : WebColors.surface,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(
+              color: active ? WebColors.accent : WebColors.border,
+            ),
+          ),
+          child: Icon(
+            icon,
+            size: 18,
+            color: active ? Colors.white : WebColors.dim,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPopularSection() {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Text(
+              '${_t('popularWorks')} >',
+              style: soraStyle(size: 18, weight: FontWeight.bold),
+            ),
+            const Spacer(),
+            Text(
+              '${_popular.length} karya',
+              style: bodyStyle(size: 12, color: WebColors.dim),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 290,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            itemCount: _popular.length,
+            separatorBuilder: (context, index) =>
+                const SizedBox(width: 16),
+            itemBuilder: (context, i) {
+              final work = _popular[i];
+              return PopularWorkCard(
+                deps: deps,
+                work: work,
+                onTap: () => _openDetail(work),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAllWorksHeader() {
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.end,
+      children: [
+        Text(
+          _t('allWorks'),
+          style: soraStyle(size: 18, weight: FontWeight.bold),
+        ),
+        if (_total > 0) ...[
+          const SizedBox(width: 6),
+          Text(
+            '(${formatIdNumber(_total)})',
+            style: bodyStyle(size: 14, color: WebColors.dim),
+          ),
+        ],
+        const Spacer(),
+        Text(
+          '20 ${_t('perPage')}',
+          style: bodyStyle(size: 12, color: WebColors.dim),
+        ),
       ],
     );
   }
 
   Widget _buildLoading() {
-    return const Padding(
-      padding: EdgeInsets.only(top: 32),
+    return Padding(
+      padding: const EdgeInsets.only(top: 32),
       child: Column(
         children: [
-          CircularProgressIndicator(color: WebColors.accent),
-          SizedBox(height: 12),
+          // Tiga titik biru ala asmr.one (spinner di Flutter).
+          const CircularProgressIndicator(color: WebColors.accent),
+          const SizedBox(height: 12),
           Text(
-            'Memuat katalog dari asmr.one…',
-            style: TextStyle(color: WebColors.dim, fontSize: 14),
+            _t('loadingCatalog'),
+            style: const TextStyle(color: WebColors.dim, fontSize: 14),
           ),
         ],
       ),
@@ -415,9 +500,9 @@ class _CatalogTabState extends State<CatalogTab> {
         children: [
           const Icon(Icons.error_outline, size: 40, color: WebColors.accent),
           const SizedBox(height: 12),
-          const Text(
-            'Katalog gagal dimuat.',
-            style: TextStyle(
+          Text(
+            _t('catalogFailed'),
+            style: const TextStyle(
               fontSize: 16,
               fontWeight: FontWeight.w600,
               color: WebColors.text,
@@ -430,7 +515,7 @@ class _CatalogTabState extends State<CatalogTab> {
             style: const TextStyle(color: WebColors.dim, fontSize: 14),
           ),
           const SizedBox(height: 16),
-          pinkButton('Coba lagi', () => _load(reset: true)),
+          pinkButton(_t('retry'), () => _loadPage(1)),
         ],
       ),
     );
@@ -453,10 +538,10 @@ class _CatalogTabState extends State<CatalogTab> {
           Text(
             _isOffline
                 ? (_showingCached
-                    ? 'Mode offline — menampilkan data tersimpan'
-                        '${savedAt != null ? ' (${formatCacheLabel(savedAt)})' : ''}.'
-                    : 'Mode offline.')
-                : 'Gagal memuat katalog.',
+                    ? '${_t('offlineMode')}'
+                        '${savedAt != null ? ' (${formatCacheLabel(savedAt)})' : ''}'
+                    : _t('offlineMode'))
+                : _t('catalogFailed'),
             style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 14),
           ),
           const SizedBox(height: 4),
@@ -465,20 +550,45 @@ class _CatalogTabState extends State<CatalogTab> {
             style: const TextStyle(color: WebColors.dim, fontSize: 12),
           ),
           const SizedBox(height: 8),
-          pinkButton('Coba lagi', () => _load(reset: true)),
+          pinkButton(_t('retry'), () => _loadPage(1)),
         ],
       ),
     );
   }
 
-  Widget _buildGrid() {
+  Widget _buildWorksList(String view) {
+    if (view == 'list') {
+      return Column(
+        children: _works.map((w) {
+          return WorkListRow(
+            deps: deps,
+            work: w,
+            onTap: () => _openDetail(w),
+          );
+        }).toList(),
+      );
+    }
+    if (view == 'compact') {
+      return Column(
+        children: _works.map((w) {
+          return WorkCompactRow(
+            deps: deps,
+            work: w,
+            onTap: () => _openDetail(w),
+          );
+        }).toList(),
+      );
+    }
     return LayoutBuilder(
       builder: (context, constraints) {
-        final cols = constraints.maxWidth >= 900
-            ? 4
-            : constraints.maxWidth >= 600
-                ? 3
-                : 2;
+        final w = constraints.maxWidth;
+        final cols = w >= 1200
+            ? 6
+            : w >= 900
+                ? 4
+                : w >= 600
+                    ? 3
+                    : 2;
         return GridView.builder(
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
@@ -486,14 +596,14 @@ class _CatalogTabState extends State<CatalogTab> {
             crossAxisCount: cols,
             mainAxisSpacing: 16,
             crossAxisSpacing: 16,
-            // Kartu: cover persegi + ~3 baris teks.
-            childAspectRatio: 0.62,
+            // Kartu ala asmr.one: cover persegi + judul + circle +
+            // bintang + harga + badge + tag + VA.
+            childAspectRatio: 0.5,
           ),
           itemCount: _works.length,
           itemBuilder: (context, i) {
             final work = _works[i];
-            // Kalau filter subtitle aktif, semua hasil memang ber-subtitle.
-            final w = _onlySubtitle && !work.hasSubtitle
+            final w2 = _onlySubtitle && !work.hasSubtitle
                 ? Work(
                     id: work.id,
                     title: work.title,
@@ -508,16 +618,92 @@ class _CatalogTabState extends State<CatalogTab> {
                     nsfw: work.nsfw,
                     progress: work.progress,
                     hasSubtitle: true,
+                    userRating: work.userRating,
                   )
                 : work;
             return WorkCard(
               deps: deps,
-              work: w,
-              onTap: () => _openDetail(w),
+              work: w2,
+              onTap: () => _openDetail(w2),
             );
           },
         );
       },
+    );
+  }
+
+  /// Paginasi bernomor ala asmr.one: "1 2 … 3149" + Next Page.
+  Widget _buildPagination() {
+    final pages = pageNumbers(_page, _totalPages);
+    return Column(
+      children: [
+        Wrap(
+          alignment: WrapAlignment.center,
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            for (final p in pages)
+              if (p == null)
+                const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4, vertical: 10),
+                  child: Text('…', style: TextStyle(color: WebColors.dim)),
+                )
+              else
+                _pageButton(
+                  '$p',
+                  p == _page,
+                  () => _loadPage(p),
+                ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            if (_page > 1)
+              OutlinedButton(
+                onPressed: () => _loadPage(_page - 1),
+                child: const Text('‹ Sebelumnya'),
+              ),
+            if (_page > 1) const SizedBox(width: 8),
+            FilledButton(
+              style: pinkPillStyle(),
+              onPressed: _page < _totalPages ? () => _loadPage(_page + 1) : null,
+              child: Text(_t('nextPage')),
+            ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        Text(
+          'Halaman $_page dari ${totalPagesFor(_total, 20)}',
+          style: bodyStyle(size: 12, color: WebColors.dim),
+        ),
+      ],
+    );
+  }
+
+  Widget _pageButton(String label, bool active, VoidCallback onTap) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(8),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: active ? WebColors.accent : WebColors.surface,
+          borderRadius: BorderRadius.circular(8),
+          border: Border.all(
+            color: active ? WebColors.accent : WebColors.border,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: active ? Colors.white : WebColors.text,
+          ),
+        ),
+      ),
     );
   }
 }
