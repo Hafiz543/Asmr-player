@@ -14,11 +14,24 @@ import 'ui/home_page.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  await JustAudioBackground.init(
-    androidNotificationChannelId: 'com.fiz.asmrplayer.channel.audio',
-    androidNotificationChannelName: 'Pemutar ASMR',
-    androidNotificationOngoing: true,
+  // Offline-first (v0.3.0): TIDAK ADA await jaringan / plugin berat
+  // sebelum runApp. Di v0.2.0, JustAudioBackground.init() di-await di sini
+  // dan Beranda menunggu login guest — hasilnya splash screen nyangkut
+  // (kotak ungu) walau VPN + Wi-Fi menyala.
+  //
+  // Init audio jalan di latar belakang: pemutaran baru dipakai setelah
+  // user mengetuk track, saat itu init sudah lama selesai. Kalau init
+  // gagal, error-nya ditelan — pemutaran lokal tetap dicoba, dan
+  // notifikasi background mungkin tidak muncul, tapi aplikasi tetap
+  // terbuka.
+  unawaited(
+    JustAudioBackground.init(
+      androidNotificationChannelId: 'com.fiz.asmrplayer.channel.audio',
+      androidNotificationChannelName: 'Pemutar ASMR',
+      androidNotificationOngoing: true,
+    ).catchError((_) {}),
   );
+  // AppStore.load hanya membaca SharedPreferences lokal (milidetik).
   final store = await AppStore.load();
   final api = AsmrApi(baseUrl: store.apiHost);
   final player = PlayerService();
@@ -30,10 +43,11 @@ Future<void> main() async {
     translator: GeminiTranslator(),
     offlineTranslator: OfflineTranslator(),
   );
-  // Login guest di awal (di latar belakang, jangan blokir UI).
-  // Kalau gagal (mis. blokir region / jaringan), halaman utama tetap
-  // terbuka dan menampilkan pesan error yang jujur + tombol coba lagi.
-  unawaited(api.loginGuest().catchError((_) => ''));
+  // Login guest di awal, di latar belakang, tidak pernah memblokir UI
+  // dan tidak pernah throw: maks 2 host x 8 dtk. Kalau gagal (tanpa
+  // internet / VPN mati / timeout), Beranda menampilkan katalog tersimpan
+  // + kartu error jujur + tombol "Coba lagi". Tidak ada retry otomatis.
+  unawaited(api.loginGuestBackground());
   runApp(AsmrApp(deps: deps));
 }
 

@@ -1,7 +1,7 @@
 {
     "apk_artifact_name": "asmr-player-release-apk",
-    "build": 2,
-    "changelog": "Terjemahan offline ML Kit (tanpa kunci API) dan Cek Pembaruan di Pengaturan.",
+    "build": 3,
+    "changelog": "Aplikasi langsung terbuka tanpa internet (offline-first): Beranda menampilkan katalog tersimpan, login guest di latar belakang, dan pesan error jujur + tombol Coba lagi.",
     "repo": "Hafiz543/asmr-player",
-    "version": "0.2.0"
+    "version": "0.3.0"
 }

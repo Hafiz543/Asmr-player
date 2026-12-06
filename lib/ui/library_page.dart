@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
 import '../app_deps.dart';
@@ -60,8 +61,19 @@ class _LibraryPageState extends State<LibraryPage>
       if (mounted) setState(() {});
     } catch (e) {
       if (!mounted) return;
+      // Offline-first: buka karya butuh internet; unduhan tetap bisa
+      // diputar offline dari tab Unduhan. Alasan ditampilkan jujur.
+      final offline = e is DioException &&
+          (e.type == DioExceptionType.connectionError ||
+              e.type == DioExceptionType.connectionTimeout ||
+              e.type == DioExceptionType.receiveTimeout);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Gagal membuka karya RJ$id: $e')),
+        SnackBar(
+          content: Text(offline
+              ? 'Tidak ada internet — buka karya RJ$id butuh internet. '
+                  'File unduhan bisa diputar offline dari tab Unduhan.'
+              : 'Gagal membuka karya RJ$id: $e'),
+        ),
       );
     }
   }

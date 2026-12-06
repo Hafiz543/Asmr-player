@@ -12,6 +12,8 @@ class NamedRef {
         id: '${json['id'] ?? ''}',
         name: '${json['name'] ?? ''}',
       );
+
+  Map<String, dynamic> toJson() => {'id': id, 'name': name};
 }
 
 class Work {
@@ -46,6 +48,23 @@ class Work {
   /// ID 8 digit dengan nol di depan, dipakai endpoint workinfo.
   String get idPadded => id.toString().padLeft(8, '0');
   String get rjCode => 'RJ$idPadded';
+
+  /// Serialisasi untuk cache katalog offline (AppStore). Field memakai
+  /// nama yang sama dengan fromJson supaya round-trip-nya utuh.
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'title': title,
+        'circle': circle?.toJson(),
+        'tags': tags.map((t) => t.toJson()).toList(),
+        'vas': vas.map((v) => v.toJson()).toList(),
+        'release': release,
+        'price': price,
+        'dl_count': dlCount,
+        'rate_average_2dp': rateAverage,
+        'review_count': reviewCount,
+        'nsfw': nsfw,
+        'progress': progress,
+      };
 
   factory Work.fromJson(Map<String, dynamic> json) {
     List<NamedRef> refs(dynamic v) {

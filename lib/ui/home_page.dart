@@ -27,6 +27,10 @@ class _HomePageState extends State<HomePage> {
   bool _loading = false;
   bool _loadingMore = false;
   String? _error;
+  // Offline-first (v0.3.0): katalog tersimpan ditampilkan langsung saat
+  // aplikasi dibuka, sebelum jaringan menjawab apa pun.
+  bool _isOffline = false;
+  bool _showingCached = false;
   String _order = 'create_date';
   String _orderLabel = 'Terbaru';
   final _searchController = TextEditingController();
@@ -39,6 +43,16 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     _scrollController.addListener(_onScroll);
+    // Tampilkan katalog tersimpan dulu (kalau ada), lalu muat ulang dari
+    // server di latar belakang. Tanpa internet pun Beranda langsung ada
+    // isinya — tidak pernah layar kosong hanya karena login/katalog gagal.
+    final cached = deps.store.cachedWorks;
+    if (cached.isNotEmpty) {
+      _works.addAll(cached);
+      _total = deps.store.cachedWorksTotal;
+      _showingCached = true;
+      _isOffline = true;
+    }
     _load(reset: true);
   }
 
@@ -62,6 +76,8 @@ class _HomePageState extends State<HomePage> {
   Future<void> _load({required bool reset}) async {
     if (reset) {
       setState(() {
+        // Karya yang sudah tampil (mis. katalog tersimpan) TIDAK dihapus
+        // selama memuat ulang — layar tidak pernah berkedip jadi kosong.
         _loading = true;
         _error = null;
         _page = 1;
@@ -70,6 +86,10 @@ class _HomePageState extends State<HomePage> {
     try {
       final page = await _fetchPage(1);
       if (!mounted) return;
+      // Simpan halaman pertama (bukan pencarian) sebagai katalog offline.
+      if (reset && !_searching) {
+        await deps.store.saveCachedWorks(page.works, page.totalCount);
+      }
       setState(() {
         _works
           ..clear()
@@ -77,17 +97,27 @@ class _HomePageState extends State<HomePage> {
         _total = page.totalCount;
         _page = 1;
         _loading = false;
+        _isOffline = false;
+        _showingCached = false;
       });
     } on DioException catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
+        // "Offline" hanya untuk gagal koneksi / timeout, bukan untuk
+        // semua error (mis. 403 tetap ditampilkan apa adanya).
+        _isOffline = e.type == DioExceptionType.connectionError ||
+            e.type == DioExceptionType.connectionTimeout ||
+            e.type == DioExceptionType.receiveTimeout;
+        // Kalau ada katalog tersimpan, tetap tampil + banner error di
+        // atas grid. Kalau tidak ada sama sekali, kartu error penuh.
         _error = _friendlyError(e);
       });
     } catch (e) {
       if (!mounted) return;
       setState(() {
         _loading = false;
+        _isOffline = false;
         _error = 'Gagal memuat: $e';
       });
     }
@@ -133,12 +163,26 @@ class _HomePageState extends State<HomePage> {
       return 'Diblokir server (403, mungkin Cloudflare / blokir region). '
           'Coba ganti host API di Pengaturan atau pakai VPN.';
     }
+    if (e.type == DioExceptionType.connectionError) {
+      return 'Tidak ada koneksi internet (atau server asmr.one tidak '
+          'terjangkau tanpa VPN). Periksa jaringan / VPN, lalu coba lagi.';
+    }
     if (e.type == DioExceptionType.connectionTimeout ||
         e.type == DioExceptionType.receiveTimeout) {
-      return 'Koneksi lambat / timeout. Guest asmr.one memang dibatasi kecepatannya.';
+      return 'Koneksi lambat / timeout. Guest asmr.one memang dibatasi kecepatannya. '
+          'Coba lagi, atau nyalakan VPN.';
     }
     if (code != null) return 'Server mengembalikan $code. Coba lagi nanti.';
     return 'Tidak ada koneksi internet. Periksa jaringanmu, lalu coba lagi.';
+  }
+
+  /// Label waktu katalog tersimpan, mis. "disimpan 6/12 22:54".
+  String _cacheLabel() {
+    final savedAt = deps.store.cachedWorksSavedAt;
+    if (savedAt == null) return 'data tersimpan';
+    final hh = savedAt.hour.toString().padLeft(2, '0');
+    final mm = savedAt.minute.toString().padLeft(2, '0');
+    return 'disimpan ${savedAt.day}/${savedAt.month} $hh:$mm';
   }
 
   void _applySort(String order, String label) {
@@ -252,10 +296,23 @@ class _HomePageState extends State<HomePage> {
   }
 
   Widget _buildBody() {
-    if (_loading) {
-      return const Center(child: CircularProgressIndicator());
+    // Memuat pertama kali dan belum ada apa pun: skeleton grid + teks
+    // "Memuat katalog..." — bukan layar hitam / spinner polos.
+    if (_loading && _works.isEmpty) {
+      return Column(
+        children: [
+          const Padding(
+            padding: EdgeInsets.only(top: 24),
+            child: Text('Memuat katalog...'),
+          ),
+          const SizedBox(height: 16),
+          Expanded(child: _buildSkeletonGrid()),
+        ],
+      );
     }
-    if (_error != null) {
+    // Gagal dan tidak ada data tersimpan sama sekali: kartu error penuh
+    // dengan alasan jujur + tombol "Coba lagi". Bukan layar kosong.
+    if (_error != null && _works.isEmpty) {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
@@ -280,33 +337,118 @@ class _HomePageState extends State<HomePage> {
         child: Text('Tidak ada hasil. Coba kata kunci atau filter lain.'),
       );
     }
-    return RefreshIndicator(
-      onRefresh: () => _load(reset: true),
-      child: GridView.builder(
-        controller: _scrollController,
-        padding: const EdgeInsets.all(12),
-        gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-          crossAxisCount: 3,
-          mainAxisSpacing: 12,
-          crossAxisSpacing: 12,
-          childAspectRatio: 0.68,
+    // Ada karya (baru dari server atau tersimpan): grid tetap tampil,
+    // dengan banner offline di atas kalau sedang offline / gagal muat.
+    return Column(
+      children: [
+        if (_loading) const LinearProgressIndicator(),
+        if (_error != null) _buildOfflineBanner(),
+        Expanded(
+          child: RefreshIndicator(
+            onRefresh: () => _load(reset: true),
+            child: GridView.builder(
+              controller: _scrollController,
+              padding: const EdgeInsets.all(12),
+              gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: 3,
+                mainAxisSpacing: 12,
+                crossAxisSpacing: 12,
+                childAspectRatio: 0.68,
+              ),
+              itemCount: _works.length + (_loadingMore ? 1 : 0),
+              itemBuilder: (context, index) {
+                if (index >= _works.length) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                final work = _works[index];
+                return _WorkCard(
+                  work: work,
+                  coverUrl: deps.api.coverUrl(work.idPadded),
+                  onTap: () => Navigator.of(context).push(
+                    MaterialPageRoute(
+                      builder: (_) => DetailPage(deps: deps, work: work),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
         ),
-        itemCount: _works.length + (_loadingMore ? 1 : 0),
-        itemBuilder: (context, index) {
-          if (index >= _works.length) {
-            return const Center(child: CircularProgressIndicator());
-          }
-          final work = _works[index];
-          return _WorkCard(
-            work: work,
-            coverUrl: deps.api.coverUrl(work.idPadded),
-            onTap: () => Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => DetailPage(deps: deps, work: work),
+      ],
+    );
+  }
+
+  /// Banner offline di atas grid katalog tersimpan.
+  Widget _buildOfflineBanner() {
+    return Container(
+      width: double.infinity,
+      margin: const EdgeInsets.fromLTRB(12, 4, 12, 8),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.cloud_off, size: 20),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  _isOffline
+                      ? (_showingCached
+                          ? 'Mode offline — menampilkan data tersimpan '
+                              '(${_cacheLabel()}).'
+                          : 'Mode offline.')
+                      : 'Gagal memuat katalog.',
+                  style: const TextStyle(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Text(_error ?? '', style: Theme.of(context).textTheme.bodySmall),
+          const SizedBox(height: 8),
+          FilledButton(
+            onPressed: () => _load(reset: true),
+            child: const Text('Coba lagi'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// Grid placeholder abu-abu saat katalog pertama kali dimuat.
+  Widget _buildSkeletonGrid() {
+    return GridView.builder(
+      padding: const EdgeInsets.all(12),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 3,
+        mainAxisSpacing: 12,
+        crossAxisSpacing: 12,
+        childAspectRatio: 0.68,
+      ),
+      itemCount: 9,
+      itemBuilder: (context, index) => Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Container(
+              decoration: BoxDecoration(
+                color: Theme.of(context).colorScheme.surfaceContainerHighest,
+                borderRadius: BorderRadius.circular(12),
               ),
             ),
-          );
-        },
+          ),
+          const SizedBox(height: 4),
+          Container(
+            height: 12,
+            width: double.infinity,
+            color: Theme.of(context).colorScheme.surfaceContainerHighest,
+          ),
+        ],
       ),
     );
   }

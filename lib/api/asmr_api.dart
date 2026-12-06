@@ -14,13 +14,20 @@ import '../models/work.dart';
 /// - Header wajib: Accept-Language zh-CN (blokir region Juli 2026
 ///   mengecek header ini), Origin/Referer https://asmr.one.
 /// - Guest dibatasi kecepatannya; itu normal, bukan bug aplikasi.
+/// - Offline-first (v0.3.0): timeout API pendek (connect 8 dtk, receive
+///   20 dtk), login guest maksimal 2 host saat startup, dan katalog
+///   (/api/works, /api/search) TIDAK menunggu login — endpoint itu
+///   mengembalikan JSON tanpa token (terverifikasi live). Login hanya
+///   dipakai saat 401 atau untuk detail/track/media yang butuh token.
 class AsmrApi {
   AsmrApi({String? baseUrl, Dio? dio})
       : _baseUrl = (baseUrl ?? defaultHosts.first).replaceAll(RegExp(r'/$'), ''),
         _dio = dio ??
             Dio(BaseOptions(
-              connectTimeout: const Duration(seconds: 20),
-              receiveTimeout: const Duration(seconds: 60),
+              // Pendek supaya startup tidak nyangkut: login/katalog yang
+              // gagal harus gagal cepat (8 dtk), bukan 20-60 dtk per host.
+              connectTimeout: const Duration(seconds: 8),
+              receiveTimeout: const Duration(seconds: 20),
               headers: {
                 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
                 'User-Agent':
@@ -74,10 +81,10 @@ class AsmrApi {
     try {
       return await run();
     } on DioException catch (e) {
-      // 401 -> coba login ulang sekali, lalu lempar apa adanya.
+      // 401 -> coba login ulang sekali (maks 2 host), lalu lempar apa adanya.
       if (e.response?.statusCode == 401 && hasToken) {
         _token = null;
-        await loginGuest();
+        await loginGuest(maxHosts: 2);
         return await run();
       }
       rethrow;
@@ -85,10 +92,16 @@ class AsmrApi {
   }
 
   /// Login guest. Mengembalikan JWT.
-  Future<String> loginGuest() async {
+  ///
+  /// [maxHosts] dibatasi 2 secara default: startup yang nyangkut di v0.2.0
+  /// adalah 4 host x 20 dtk. Setiap host timeout 8 dtk (lihat Dio di atas),
+  /// jadi login startup paling lama ~16 dtk — dan itu pun tidak pernah
+  /// memblokir UI (lihat [loginGuestBackground]).
+  Future<String> loginGuest({int maxHosts = 2}) async {
     DioException? lastError;
     // Coba host yang sedang dipakai dulu, lalu fallback ke host lain.
-    final hosts = [_baseUrl, ...defaultHosts.where((h) => h != _baseUrl)];
+    final hosts =
+        [_baseUrl, ...defaultHosts.where((h) => h != _baseUrl)].take(maxHosts);
     for (final host in hosts) {
       try {
         final res = await _dio.post(
@@ -109,6 +122,17 @@ class AsmrApi {
       }
     }
     throw lastError ?? DioException(requestOptions: RequestOptions(path: '/api/auth/me'));
+  }
+
+  /// Login guest untuk startup: tidak pernah throw, tidak pernah memblokir
+  /// UI. Gagal (tanpa internet / VPN mati / timeout) -> null, dan Beranda
+  /// menampilkan kartu error + tombol "Coba lagi". Tidak ada retry otomatis.
+  Future<String?> loginGuestBackground() async {
+    try {
+      return await loginGuest(maxHosts: 2);
+    } catch (_) {
+      return null;
+    }
   }
 
   static String? _tokenFrom(dynamic data) {
@@ -135,8 +159,11 @@ class AsmrApi {
     String sort = 'desc',
     bool onlySubtitle = false,
   }) async {
+    // TIDAK menunggu login: /api/works mengembalikan JSON tanpa token
+    // (terverifikasi live). Kalau server mengembalikan 401, _withFallback
+    // akan login sekali lalu mengulang — tapi katalog tidak pernah
+    // tertahan oleh login di awal.
     return _withFallback(() async {
-      await ensureLoggedIn();
       final res = await _dio.get(
         '$_baseUrl/api/works',
         queryParameters: {
@@ -160,8 +187,8 @@ class AsmrApi {
     bool onlySubtitle = false,
     bool includeTranslationWorks = true,
   }) async {
+    // Sama seperti getWorks: pencarian tidak menunggu login.
     return _withFallback(() async {
-      await ensureLoggedIn();
       final res = await _dio.get(
         '$_baseUrl/api/search/${Uri.encodeComponent(keyword)}',
         queryParameters: {

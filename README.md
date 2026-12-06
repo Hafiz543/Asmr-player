@@ -7,8 +7,35 @@ subtitle terjemahan Jepang → Indonesia.
 > hanya terinspirasi gaya pemutar musik modern (mini player, full
 > player, lirik live sinkron). Dibangun dari nol, bukan fork.
 > Jangan dipublikasikan ke Google Play Store (konten dewasa R18).
-> Simpan repo ini sebagai **private** dan bagikan APK hanya via sideload.
-> Dukung kreator aslinya dengan membeli karya di DLsite kalau memungkinkan.
+> Bagikan APK hanya via sideload. Dukung kreator aslinya dengan membeli
+> karya di DLsite kalau memungkinkan.
+>
+> Repo ini dibuat **publik** oleh Fiz pada 2026-12-06 supaya Cek
+> Pembaruan bisa jalan tanpa login (sebelumnya private).
+
+## Fitur v0.3.0 (baru di v0.3.0, dari v0.2.0)
+
+- **Offline-first / langsung terbuka tanpa internet** — aplikasi tidak
+  lagi nyangkut di splash screen saat dibuka:
+  - Beranda langsung tampil. Katalog terakhir yang berhasil dimuat
+    disimpan lokal dan ditampilkan saat dibuka tanpa internet, dengan
+    banner "Mode offline — menampilkan data tersimpan" + alasan
+    gagalnya + tombol **"Coba lagi"**. Tidak ada retry otomatis.
+  - Login guest jalan di latar belakang (maks 2 host x 8 dtk, tidak
+    pernah memblokir UI, tidak pernah throw). Katalog (`/api/works`,
+    `/api/search`) tidak menunggu login — endpoint itu mengembalikan
+    JSON tanpa token (terverifikasi live).
+  - Saat pertama kali memuat dan belum ada data tersimpan: skeleton
+    grid + teks "Memuat katalog...", bukan layar hitam / spinner polos.
+  - Favorit, Riwayat, Playlist, Pengaturan, dan tab Unduhan semuanya
+    bisa dibuka offline; unduhan yang sudah tersimpan bisa diputar
+    offline. Hanya muat ulang katalog / cari / streaming yang butuh
+    internet, dan kalau gagal pesannya jelas + ada tombol coba lagi.
+  - Timeout API dipendekkan (connect 8 dtk, receive 20 dtk) supaya
+    kegagalan gagal cepat, bukan 20-60 dtk per host.
+- **Cek Pembaruan** tetap ada (lihat di bawah); repo sekarang publik,
+  jadi `version.json` bisa dibaca tanpa login.
+- Semua fitur v0.2.0 tetap ada (di bawah).
 
 ## Fitur v0.2.0 (baru di v0.2.0, dari v0.1.0)
 
@@ -102,14 +129,17 @@ sudah terbaru / ada update (dengan changelog + tombol "Buka halaman
 unduhan") / tidak bisa dicek (dengan alasan jujur, tanpa mengklaim
 ada update).
 
-**Batasan jujur — repo private:** raw GitHub dan Releases API tanpa
-login mengembalikan 404 untuk repo private. Karena itu aplikasi
-**tidak menyematkan token GitHub apa pun** di APK, dan unduhan otomatis
-di dalam aplikasi **tidak bisa**. Kalau kedua sumber 404, aplikasi
-bilang apa adanya ("repo private, buka GitHub manual") dan tombol
+**Catatan repo — sekarang publik:** repo ini dibuat publik oleh Fiz
+pada 2026-12-06 (sebelumnya private) supaya Cek Pembaruan bisa jalan —
+raw GitHub dan Releases API sekarang bisa dibaca tanpa login
+(terverifikasi: `version.json` bisa diakses publik). Aplikasi tetap
+**tidak menyematkan token GitHub apa pun** di APK. Kalau suatu saat
+repo dikembalikan ke private dan kedua sumber 404, aplikasi bilang
+apa adanya ("repo private, buka GitHub manual") dan tombol
 "Buka halaman unduhan" / "Buka tab Actions (artifact APK)" membuka
 browser — di sana Fiz sudah login GitHub, jadi dia mengunduh artifact
-`asmr-player-release-apk` dari tab Actions seperti biasa.
+`asmr-player-release-apk` dari tab Actions seperti biasa. Unduhan
+otomatis di dalam aplikasi tetap **tidak bisa** (APK sideload).
 
 ## Kunci Gemini (untuk terjemahan)
 
@@ -157,9 +187,10 @@ Versi Flutter yang dipakai: **3.47.9** (sudah terverifikasi lokal;
 lihat `.github/workflows/build-apk.yml`). Build lokal di VM ini sering
 gagal di Gradle daemon (loopback), jadi build utama lewat GitHub Actions.
 
-## GitHub Actions (repo private)
+## GitHub Actions (repo publik sejak 2026-12-06)
 
-1. Buat repo **private** baru di GitHub (mis. `asmr-player`).
+1. Repo GitHub `Hafiz543/asmr-player` — dibuat publik oleh Fiz pada
+   2026-12-06 supaya Cek Pembaruan bisa jalan tanpa login.
 2. Push kode ini ke repo itu **lewat web / git** (jangan lewat API untuk
    file workflow — GitHub menolak file `.github/workflows/` lewat API).
 3. Workflow `build-apk.yml` jalan otomatis tiap push ke `main`:
@@ -170,12 +201,19 @@ gagal di Gradle daemon (loopback), jadi build utama lewat GitHub Actions.
 
 ## Yang belum terverifikasi (perlu tes di HP)
 
+- **Offline-first v0.3.0 (penting):** buka aplikasi (a) tanpa internet
+  sama sekali — Beranda harus langsung tampil (katalog tersimpan kalau
+  pernah berhasil dimuat, kalau belum pernah: skeleton lalu kartu error
+  + "Coba lagi"), (b) VPN mati — sama seperti (a) + banner offline,
+  (c) VPN nyala — katalog baru harus muncul dan banner offline hilang.
+  Juga: Favorit / Riwayat / Unduhan harus bisa dibuka di semua kasus.
 - Streaming dari jaringan Indonesia (blokir region / kecepatan guest).
 - Sinkron subtitle di HP fisik, terjemahan dengan kunci Gemini asli.
 - Unduh model ML Kit + terjemahan offline di HP fisik (ukuran model,
   kecepatan unduh lewat VPN/data seluler, kualitas hasil offline).
-- Cek Pembaruan di HP fisik (repo private → kemungkinan besar hasil
-  "tidak bisa dicek", lalu tombol buka GitHub harus jalan).
+- Cek Pembaruan di HP fisik (repo sekarang publik — harusnya hasil
+  "Sudah versi terbaru" untuk 0.3.0+3; tombol buka GitHub harus jalan
+  kalau ada update).
 - Background playback + notifikasi, unduh offline, sleep timer.
 - Perilaku saat host API mati / Cloudflare 403 (fallback host).
 

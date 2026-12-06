@@ -4,12 +4,12 @@ import 'package:dio/dio.dart';
 
 /// Versi aplikasi saat ini.
 ///
-/// HARUS sama dengan `version:` di pubspec.yaml (0.2.0+2).
+/// HARUS sama dengan `version:` di pubspec.yaml (0.3.0+3).
 /// Sengaja pakai konstanta, bukan package_info_plus: lebih sederhana,
 /// deterministik di test, dan tidak menambah dependensi plugin native.
 /// Kalau pubspec di-bump, ubah juga dua konstanta ini.
-const String kAppVersion = '0.2.0';
-const int kAppBuildNumber = 2;
+const String kAppVersion = '0.3.0';
+const int kAppBuildNumber = 3;
 
 /// Versi semantik x.y.z (+ build). Parsing toleran: "v0.2.0", "0.2.0",
 /// "0.2" (patch dianggap 0).
@@ -128,17 +128,19 @@ class UpdateNotFound implements Exception {
   const UpdateNotFound();
 }
 
-/// Cek pembaruan aplikasi dari GitHub (repo private Hafiz543/asmr-player).
+/// Cek pembaruan aplikasi dari GitHub (repo Hafiz543/asmr-player).
 ///
 /// Urutan:
 /// 1. `version.json` (file indeks versi di root repo, raw.githubusercontent)
 /// 2. GitHub Releases API (`/releases/latest`, parse `tag_name` + `html_url`)
 ///
-/// Repo ini PRIVATE: raw GitHub / Releases API tanpa login mengembalikan
-/// 404. Karena itu TIDAK ADA token GitHub yang disematkan di APK — kalau
-/// kedua sumber 404, hasilnya `cannotCheck` dengan pesan jujur "repo
-/// private, buka GitHub manual di browser". Cek ini tidak pernah crash
-/// dan tidak pernah mengklaim ada update saat ceknya gagal.
+/// Repo ini dibuat PUBLIK oleh Fiz pada 2026-12-06 supaya Cek Pembaruan
+/// bisa jalan — raw GitHub / Releases API sekarang bisa dibaca tanpa
+/// login (terverifikasi: version.json bisa diakses publik). Pesan
+/// "repo private" di bawah hanya fallback kalau suatu saat repo
+/// dikembalikan ke private (kedua sumber 404). TIDAK ADA token GitHub
+/// yang disematkan di APK. Cek ini tidak pernah crash dan tidak pernah
+/// mengklaim ada update saat ceknya gagal.
 class UpdateChecker {
   UpdateChecker({FetchJson? fetchJson})
       : _fetchJson = fetchJson ?? _defaultFetchJson;

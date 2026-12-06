@@ -411,7 +411,7 @@ class _SettingsPageState extends State<SettingsPage> {
           const SizedBox(height: 16),
           const Text(
             'Tentang\n'
-            'Suara ASMR v0.2.0 — proyek pribadi, bukan aplikasi resmi '
+            'Suara ASMR v0.3.0 — proyek pribadi, bukan aplikasi resmi '
             'asmr.one. Jangan dipublikasikan ke Play Store '
             '(konten dewasa R18). Dukung kreator aslinya dengan membeli '
             'karya di DLsite kalau memungkinkan.',

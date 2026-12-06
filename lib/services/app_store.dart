@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/asmr_api.dart';
+import '../models/work.dart';
 import '../subtitle/translator.dart';
 
 /// Penyimpanan lokal: pengaturan, favorit, riwayat, cache terjemahan.
@@ -94,6 +95,58 @@ class AppStore {
       'history',
       list.take(100).map((e) => '$e').toList(),
     );
+  }
+
+  // ---- Cache katalog (offline-first) --------------------------------------
+  /// Katalog terakhir yang berhasil dimuat dari server. Ditampilkan saat
+  /// aplikasi dibuka tanpa internet — Beranda tidak pernah kosong hanya
+  /// karena login/katalog gagal. Entri rusak dilewati, bukan crash.
+  List<Work> get cachedWorks {
+    final raw = _prefs.getString('cached_works');
+    if (raw == null || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map((e) {
+            try {
+              return Work.fromJson(e);
+            } catch (_) {
+              return null;
+            }
+          })
+          .whereType<Work>()
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  int get cachedWorksTotal => _prefs.getInt('cached_works_total') ?? 0;
+
+  DateTime? get cachedWorksSavedAt {
+    final ms = _prefs.getInt('cached_works_saved_at');
+    if (ms == null) return null;
+    return DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  Future<void> saveCachedWorks(List<Work> works, int totalCount) async {
+    await _prefs.setString(
+      'cached_works',
+      jsonEncode(works.map((w) => w.toJson()).toList()),
+    );
+    await _prefs.setInt('cached_works_total', totalCount);
+    await _prefs.setInt(
+      'cached_works_saved_at',
+      DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  Future<void> clearCachedWorks() async {
+    await _prefs.remove('cached_works');
+    await _prefs.remove('cached_works_total');
+    await _prefs.remove('cached_works_saved_at');
   }
 
   // ---- Cache terjemahan --------------------------------------------------
