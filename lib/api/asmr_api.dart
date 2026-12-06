@@ -63,6 +63,50 @@ class AsmrApi {
 
   void setToken(String token) => _token = token;
 
+  void clearToken() => _token = null;
+
+  /// Cek token sesi akun (ditempel user dari localStorage asmr.one).
+  /// Mengembalikan nama akun kalau server memberikannya, '' kalau token
+  /// aktif tapi nama tidak diketahui, null kalau token tidak aktif.
+  /// Tidak pernah throw.
+  Future<String?> fetchAccountName() async {
+    if (!hasToken) return null;
+    try {
+      final res = await _dio.get(
+        '$_baseUrl/api/auth/me',
+        options: Options(headers: _authHeaders),
+      );
+      final data = _asMap(res.data);
+      for (final key in ['name', 'username', 'userName']) {
+        final v = data[key];
+        if (v is String && v.isNotEmpty) return v;
+      }
+      final user = data['user'];
+      if (user is Map<String, dynamic>) {
+        final v = user['name'];
+        if (v is String && v.isNotEmpty) return v;
+      }
+      return '';
+    } on DioException catch (e) {
+      if (e.response?.statusCode == 404) {
+        // Endpoint GET tidak ada; token tetap dites lewat /api/works.
+        try {
+          await _dio.get(
+            '$_baseUrl/api/works',
+            queryParameters: {'page': 1, 'pageSize': 1},
+            options: Options(headers: _authHeaders),
+          );
+          return '';
+        } catch (_) {
+          return null;
+        }
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Map<String, String> get _authHeaders =>
       hasToken ? {'Authorization': 'Bearer $_token'} : {};
 

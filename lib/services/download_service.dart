@@ -70,6 +70,14 @@ class DownloadService {
     return file;
   }
 
+  /// Simpan file byte (mis. potongan WAV) ke folder unduhan.
+  Future<File> saveDownloadBytes(String fileName, List<int> bytes) async {
+    final dir = await _downloadDir;
+    final file = File('${dir.path}/$fileName');
+    await file.writeAsBytes(bytes);
+    return file;
+  }
+
   /// Daftar file unduhan yang ada di folder aplikasi.
   Future<List<File>> listDownloads() async {
     final dir = await _downloadDir;

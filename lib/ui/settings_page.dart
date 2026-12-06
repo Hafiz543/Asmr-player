@@ -1,31 +1,60 @@
+// Pengaturan ala web (5 seksi + seksi ke-6 "Pembaruan aplikasi" khas
+// APK yang dipertahankan). Gelap saja — tidak ada pilihan tema terang.
+// Max width 672px.
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import '../api/asmr_api.dart';
 import '../app_deps.dart';
 import '../services/update_checker.dart';
+import 'format.dart';
+import 'theme.dart';
+import 'widgets.dart';
 
-/// Pengaturan: host API, kunci Gemini, translate, subtitle, tema, cache.
-class SettingsPage extends StatefulWidget {
+/// Wrapper halaman (untuk kompatibilitas) — isinya SettingsTab.
+class SettingsPage extends StatelessWidget {
   const SettingsPage({super.key, required this.deps});
   final AppDeps deps;
 
   @override
-  State<SettingsPage> createState() => _SettingsPageState();
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: WebColors.bg,
+      body: SafeArea(child: SettingsTab(deps: deps)),
+    );
+  }
 }
 
-class _SettingsPageState extends State<SettingsPage> {
+class SettingsTab extends StatefulWidget {
+  const SettingsTab({super.key, required this.deps});
+  final AppDeps deps;
+
+  @override
+  State<SettingsTab> createState() => _SettingsTabState();
+}
+
+class _SettingsTabState extends State<SettingsTab> {
   late final TextEditingController _keyController;
+  late final TextEditingController _tokenController;
+  bool _autoHost = true;
   String _host = '';
-  String _theme = 'system';
-  bool _translate = true;
-  bool _onlySubtitle = false;
-  double _subtitleSize = 18;
-  int _offsetMs = 0;
-  String? _testResult;
+  final Map<String, String> _hostLatency = {};
+  bool _testingHosts = false;
   String _mode = 'auto';
   String _offlineStatus = 'Memeriksa model…';
   bool _downloadingModels = false;
+  bool _dual = true;
+  double _scale = 1.0;
+  int _offsetMs = 0;
+  bool _accountConnected = false;
+  String _accountLabel = '';
+  bool _checkingAccount = false;
+  String? _backupInfo;
   final _updateChecker = UpdateChecker();
   UpdateCheckResult? _updateResult;
   bool _checkingUpdate = false;
@@ -36,14 +65,23 @@ class _SettingsPageState extends State<SettingsPage> {
   void initState() {
     super.initState();
     _keyController = TextEditingController(text: deps.store.geminiKey);
+    _tokenController = TextEditingController();
+    _autoHost = deps.store.apiHostAuto;
     _host = deps.store.apiHost;
-    _theme = deps.store.themeMode;
-    _translate = deps.store.translateEnabled;
-    _onlySubtitle = deps.store.onlySubtitle;
-    _subtitleSize = deps.store.subtitleSize;
-    _offsetMs = deps.store.subtitleOffsetMs;
     _mode = deps.store.translationMode;
+    _dual = deps.store.subtitleDual;
+    _scale = deps.store.subtitleScale;
+    _offsetMs = deps.store.subtitleOffsetMs;
+    _accountConnected = deps.store.accountToken.isNotEmpty;
+    _accountLabel = deps.store.accountName;
     _refreshOfflineStatus();
+  }
+
+  @override
+  void dispose() {
+    _keyController.dispose();
+    _tokenController.dispose();
+    super.dispose();
   }
 
   Future<void> _refreshOfflineStatus() async {
@@ -87,6 +125,161 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  Future<void> _testHosts() async {
+    setState(() {
+      _testingHosts = true;
+      _hostLatency.clear();
+    });
+    for (final host in AsmrApi.defaultHosts) {
+      final api = AsmrApi(baseUrl: host);
+      final sw = Stopwatch()..start();
+      try {
+        await api.getWorks(page: 1, pageSize: 1);
+        sw.stop();
+        if (mounted) {
+          setState(() => _hostLatency[host] = '${sw.elapsedMilliseconds} ms');
+        }
+      } catch (_) {
+        if (mounted) setState(() => _hostLatency[host] = 'gagal');
+      }
+    }
+    if (mounted) setState(() => _testingHosts = false);
+  }
+
+  String _hostLabel(String host) =>
+      host.replaceFirst('https://api.', '').replaceFirst('https://', '');
+
+  Future<void> _selectHost(String? host) async {
+    if (host == null) {
+      setState(() => _autoHost = true);
+      await deps.store.setApiHostAuto(true);
+      deps.api.setBaseUrl(AsmrApi.defaultHosts.first);
+      return;
+    }
+    setState(() {
+      _autoHost = false;
+      _host = host;
+    });
+    await deps.store.setApiHostAuto(false);
+    await deps.store.setApiHost(host);
+    deps.api.setBaseUrl(host);
+  }
+
+  Future<void> _connectAccount() async {
+    final token = _tokenController.text.trim();
+    if (token.isEmpty) return;
+    setState(() => _checkingAccount = true);
+    await deps.store.setAccountToken(token);
+    deps.api.setToken(token);
+    final name = await deps.api.fetchAccountName();
+    if (!mounted) return;
+    if (name == null) {
+      await deps.store.clearAccount();
+      deps.api.clearToken();
+      setState(() {
+        _checkingAccount = false;
+        _accountConnected = false;
+        _accountLabel = '';
+      });
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Token tidak aktif. Periksa token lalu coba lagi.'),
+          ),
+        );
+      }
+      return;
+    }
+    await deps.store.setAccountName(name);
+    setState(() {
+      _checkingAccount = false;
+      _accountConnected = true;
+      _accountLabel = name;
+    });
+  }
+
+  Future<void> _disconnectAccount() async {
+    await deps.store.clearAccount();
+    deps.api.clearToken();
+    setState(() {
+      _accountConnected = false;
+      _accountLabel = '';
+    });
+  }
+
+  Future<void> _exportBackup() async {
+    final json = jsonEncode(deps.store.exportBackup());
+    final name = backupFileName(DateTime.now());
+    var path = '';
+    try {
+      final dir = await getApplicationDocumentsDirectory();
+      final file = File('${dir.path}/$name');
+      await file.writeAsString(json);
+      path = file.path;
+    } catch (_) {}
+    await Clipboard.setData(ClipboardData(text: json));
+    if (!mounted) return;
+    setState(() {
+      _backupInfo =
+          '${deps.store.favorites.length} favorit · ${deps.store.playlists.length} playlist · ${deps.store.historyEntries.length} riwayat'
+          '${path.isNotEmpty ? '\nFile: $path' : ''}\nJSON juga disalin ke clipboard.';
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(content: Text('Backup diekspor')),
+    );
+  }
+
+  Future<void> _importBackup() async {
+    final controller = TextEditingController();
+    final pasted = await showDialog<String>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: WebColors.surface,
+        title: Text(
+          'Impor backup',
+          style: soraStyle(size: 16, weight: FontWeight.bold),
+        ),
+        content: TextField(
+          controller: controller,
+          maxLines: 8,
+          style: bodyStyle(size: 13),
+          decoration: const InputDecoration(
+            hintText: 'Tempel isi file backup JSON di sini…',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Batal', style: TextStyle(color: WebColors.dim)),
+          ),
+          FilledButton(
+            style: pinkPillStyle(),
+            onPressed: () => Navigator.of(context).pop(controller.text),
+            child: const Text('Impor'),
+          ),
+        ],
+      ),
+    );
+    if (pasted == null || pasted.trim().isEmpty) return;
+    try {
+      final counts = await deps.store.importBackup(pasted.trim());
+      if (!mounted) return;
+      setState(() {
+        _backupInfo =
+            'Dipulihkan: ${counts['favorites']} favorit · ${counts['playlists']} playlist · ${counts['history']} riwayat.';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Backup berhasil diimpor')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal impor backup: $e')),
+        );
+      }
+    }
+  }
+
   Future<void> _checkUpdate() async {
     setState(() {
       _checkingUpdate = true;
@@ -111,313 +304,376 @@ class _SettingsPageState extends State<SettingsPage> {
   }
 
   @override
-  void dispose() {
-    _keyController.dispose();
-    super.dispose();
-  }
-
-  Future<void> _testHost() async {
-    setState(() => _testResult = 'Menguji...');
-    try {
-      final api = AsmrApi(baseUrl: _host);
-      final token = await api.loginGuest();
-      final page = await api.getWorks(page: 1, pageSize: 1);
-      if (!mounted) return;
-      setState(() {
-        _testResult = 'OK — login guest berhasil, '
-            'token ${token.length} karakter, '
-            'total karya: ${page.totalCount}.';
-      });
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _testResult = 'Gagal: $e\n'
-            'Coba host lain, periksa jaringan, atau pakai VPN '
-            '(blokir region asmr.one mengecek Accept-Language).';
-      });
-    }
-  }
-
-  @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: const Text('Pengaturan')),
-      body: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          const Text(
-            'Server asmr.one',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-          ),
-          const SizedBox(height: 8),
-          DropdownButtonFormField<String>(
-            initialValue: AsmrApi.defaultHosts.contains(_host)
-                ? _host
-                : AsmrApi.defaultHosts.first,
-            decoration: const InputDecoration(
-              border: OutlineInputBorder(),
-              labelText: 'Host API',
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 672),
+        child: ListView(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 160),
+          children: [
+            sectionTitle('Subtitle'),
+            Text(
+              'Ukuran font: ${(_scale * 100).round()}%',
+              style: bodyStyle(size: 14),
             ),
-            items: AsmrApi.defaultHosts
-                .map((h) => DropdownMenuItem(value: h, child: Text(h)))
-                .toList(),
-            onChanged: (v) async {
-              if (v == null) return;
-              setState(() => _host = v);
-              await deps.store.setApiHost(v);
-              deps.api.setBaseUrl(v);
-            },
-          ),
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: _testHost,
-            child: const Text('Uji koneksi + login guest'),
-          ),
-          if (_testResult != null)
-            Padding(
-              padding: const EdgeInsets.only(top: 8),
-              child: Text(_testResult!),
-            ),
-          const Divider(height: 32),
-          const Text(
-            'Terjemahan subtitle',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-          ),
-          const SizedBox(height: 8),
-          DropdownButtonFormField<String>(
-            initialValue: _mode,
-            decoration: const InputDecoration(
-              border: OutlineInputBorder(),
-              labelText: 'Mode terjemahan',
-            ),
-            items: const [
-              DropdownMenuItem(
-                value: 'auto',
-                child: Text('Otomatis'),
-              ),
-              DropdownMenuItem(
-                value: 'offline',
-                child: Text('Offline — ML Kit di HP'),
-              ),
-              DropdownMenuItem(
-                value: 'gemini',
-                child: Text('Gemini (butuh kunci API)'),
-              ),
-            ],
-            onChanged: (v) async {
-              if (v == null) return;
-              setState(() => _mode = v);
-              await deps.store.setTranslationMode(v);
-            },
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Otomatis: pakai Gemini kalau ada kunci, kalau tidak ada kunci '
-            'pakai Offline. Offline: terjemahan jalan di HP tanpa internet '
-            'dan tanpa kunci, setelah model diunduh sekali.',
-          ),
-          const SizedBox(height: 16),
-          const Text(
-            'Terjemahan offline (ML Kit)',
-            style: TextStyle(fontWeight: FontWeight.bold),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Jujur: kualitasnya lebih literal dan kurang natural dibanding '
-            'Gemini, karena ML Kit menerjemahkan per baris tanpa konteks '
-            'dan modelnya jauh lebih kecil. Kelebihannya: gratis, tanpa '
-            'kunci API, dan bisa dipakai offline setelah model diunduh.',
-          ),
-          const SizedBox(height: 8),
-          Text(_offlineStatus),
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: _downloadingModels ? null : _downloadOfflineModels,
-            child: _downloadingModels
-                ? const Text('Mengunduh model…')
-                : const Text('Unduh model offline (Jepang + Indonesia)'),
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Model diunduh sekali dari server Google (puluhan MB per '
-            'bahasa, memakai data seluler kalau tidak ada Wi-Fi). Butuh '
-            'internet — pakai VPN kalau unduhan gagal.',
-          ),
-          const Divider(height: 32),
-          const Text(
-            'Terjemahan Gemini',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-          ),
-          const SizedBox(height: 8),
-          const Text(
-            'Masukkan kunci API Gemini gratis milikmu (Google AI Studio). '
-            'Kunci hanya tersimpan di HP ini, tidak dikirim ke mana pun '
-            'selain Google. Tanpa kunci, subtitle tampil apa adanya '
-            '(Jepang saja) — kecuali mode Offline dipilih.',
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            controller: _keyController,
-            obscureText: true,
-            decoration: const InputDecoration(
-              border: OutlineInputBorder(),
-              labelText: 'Kunci API Gemini',
-              hintText: 'AIza...',
-            ),
-            onChanged: (v) => deps.store.setGeminiKey(v.trim()),
-          ),
-          SwitchListTile(
-            title: const Text('Terjemahan otomatis'),
-            subtitle: const Text('Jepang -> Bahasa Indonesia, batch 20 baris'),
-            value: _translate,
-            onChanged: (v) async {
-              setState(() => _translate = v);
-              await deps.store.setTranslateEnabled(v);
-            },
-          ),
-          const Divider(height: 32),
-          const Text(
-            'Subtitle',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-          ),
-          SwitchListTile(
-            title: const Text('Hanya tampilkan karya ber-subtitle'),
-            value: _onlySubtitle,
-            onChanged: (v) async {
-              setState(() => _onlySubtitle = v);
-              await deps.store.setOnlySubtitle(v);
-            },
-          ),
-          ListTile(
-            title: const Text('Ukuran font subtitle'),
-            subtitle: Slider(
-              value: _subtitleSize,
-              min: 14,
-              max: 28,
-              divisions: 7,
-              label: '${_subtitleSize.toInt()}',
+            Slider(
+              value: _scale,
+              min: 0.8,
+              max: 1.6,
+              divisions: 8,
               onChanged: (v) async {
-                setState(() => _subtitleSize = v);
-                await deps.store.setSubtitleSize(v);
+                setState(() => _scale = v);
+                await deps.store.setSubtitleScale(v);
               },
             ),
-          ),
-          ListTile(
-            title: const Text('Geser waktu subtitle (ms)'),
-            subtitle: Text(
-              '$_offsetMs ms (positif = subtitle lebih awal, '
-              'negatif = lebih lambat)',
+            Text(
+              'Contoh baris subtitle',
+              style: TextStyle(fontSize: 16 * _scale),
             ),
-            trailing: Row(
-              mainAxisSize: MainAxisSize.min,
+            const SizedBox(height: 12),
+            Text(
+              'Geser waktu (offset): ${_offsetMs >= 0 ? '+' : ''}$_offsetMs ms',
+              style: bodyStyle(size: 14),
+            ),
+            Slider(
+              value: _offsetMs.toDouble(),
+              min: -2000,
+              max: 2000,
+              divisions: 40,
+              onChanged: (v) async {
+                final ms = v.round();
+                setState(() => _offsetMs = ms);
+                await deps.store.setSubtitleOffsetMs(ms);
+              },
+            ),
+            const Text(
+              'Positif = subtitle muncul lebih lambat, negatif = lebih cepat.',
+              style: TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            Row(
               children: [
-                IconButton(
-                  icon: const Icon(Icons.remove),
-                  onPressed: () async {
-                    setState(() => _offsetMs -= 100);
-                    await deps.store.setSubtitleOffsetMs(_offsetMs);
-                  },
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Tampilkan dua bahasa',
+                        style: bodyStyle(size: 14),
+                      ),
+                      Text(
+                        'Baris Indonesia + Jepang asli ditampilkan bersamaan di pemutar.',
+                        style: bodyStyle(size: 12, color: WebColors.dim),
+                      ),
+                    ],
+                  ),
                 ),
-                IconButton(
-                  icon: const Icon(Icons.add),
-                  onPressed: () async {
-                    setState(() => _offsetMs += 100);
-                    await deps.store.setSubtitleOffsetMs(_offsetMs);
+                Checkbox(
+                  value: _dual,
+                  onChanged: (v) async {
+                    final next = v ?? false;
+                    setState(() => _dual = next);
+                    await deps.store.setSubtitleDual(next);
                   },
                 ),
               ],
             ),
-          ),
-          const Divider(height: 32),
-          const Text(
-            'Tampilan',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-          ),
-          DropdownButtonFormField<String>(
-            initialValue: _theme,
-            decoration: const InputDecoration(
-              border: OutlineInputBorder(),
-              labelText: 'Tema',
+            const SizedBox(height: 32),
+            sectionTitle('Terjemahan Gemini'),
+            const Text(
+              'Tanpa kunci, subtitle diterjemahkan model bawaan di HP '
+              '(offline). Dengan kunci Gemini milikmu, terjemahan memakai '
+              'kuota Gemini-mu dan biasanya lebih natural. Terjemahan '
+              'di-cache di HP.',
+              style: TextStyle(color: WebColors.dim, fontSize: 13),
             ),
-            items: const [
-              DropdownMenuItem(value: 'system', child: Text('Ikuti sistem')),
-              DropdownMenuItem(value: 'dark', child: Text('Gelap')),
-              DropdownMenuItem(value: 'light', child: Text('Terang')),
-            ],
-            onChanged: (v) async {
-              if (v == null) return;
-              setState(() => _theme = v);
-              await deps.store.setThemeMode(v);
-            },
-          ),
-          const SizedBox(height: 16),
-          OutlinedButton(
-            onPressed: () async {
+            const SizedBox(height: 12),
+            TextField(
+              controller: _keyController,
+              obscureText: true,
+              style: bodyStyle(size: 14),
+              decoration: const InputDecoration(
+                hintText: 'Kunci API Gemini (AIza…)',
+              ),
+              onChanged: (v) => deps.store.setGeminiKey(v.trim()),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                pinkButton('Simpan', () {
+                  deps.store.setGeminiKey(_keyController.text.trim());
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Kunci Gemini disimpan')),
+                  );
+                }),
+                const SizedBox(width: 8),
+                if (deps.store.geminiKey.isNotEmpty)
+                  surfaceButton('Hapus', () async {
+                    _keyController.clear();
+                    await deps.store.setGeminiKey('');
+                    setState(() {});
+                  }),
+              ],
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Mode terjemahan: ${_mode == 'auto' ? 'Otomatis' : _mode == 'offline' ? 'Offline' : 'Gemini'}',
+              style: bodyStyle(size: 14),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final m in const [
+                  ('auto', 'Otomatis'),
+                  ('offline', 'Offline'),
+                  ('gemini', 'Gemini'),
+                ])
+                  GestureDetector(
+                    onTap: () async {
+                      setState(() => _mode = m.$1);
+                      await deps.store.setTranslationMode(m.$1);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _mode == m.$1
+                            ? WebColors.accent
+                            : WebColors.surface,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: _mode == m.$1
+                              ? WebColors.accent
+                              : WebColors.border,
+                        ),
+                      ),
+                      child: Text(
+                        m.$2,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: _mode == m.$1
+                              ? Colors.white
+                              : WebColors.dim,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Otomatis: pakai Gemini kalau ada kunci, kalau tidak ada kunci '
+              'pakai Offline. Offline: terjemahan jalan di HP tanpa internet '
+              'dan tanpa kunci, setelah model diunduh sekali. Kualitas '
+              'offline lebih literal dan kurang natural dibanding Gemini.',
+              style: TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            Text(_offlineStatus, style: bodyStyle(size: 13)),
+            const SizedBox(height: 8),
+            pinkButton(
+              _downloadingModels
+                  ? 'Mengunduh model…'
+                  : 'Unduh model offline (Jepang + Indonesia)',
+              _downloadingModels ? null : _downloadOfflineModels,
+            ),
+            const SizedBox(height: 8),
+            surfaceButton('Hapus cache terjemahan', () async {
               await deps.store.clearTranslationCache();
               if (context.mounted) {
                 ScaffoldMessenger.of(context).showSnackBar(
                   const SnackBar(content: Text('Cache terjemahan dihapus')),
                 );
               }
-            },
-            child: const Text('Hapus cache terjemahan'),
-          ),
-          const Divider(height: 32),
-          const Text(
-            'Pembaruan aplikasi',
-            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 16),
-          ),
-          const SizedBox(height: 8),
-          const Text('Versi saat ini: $kAppVersion+$kAppBuildNumber'),
-          const SizedBox(height: 4),
-          const Text(
-            'Aplikasi mengecek file version.json di repo GitHub, lalu '
-            'fallback ke GitHub Releases. Repo ini private, jadi unduhan '
-            'otomatis di dalam aplikasi tidak bisa — tombol di bawah '
-            'membuka GitHub di browser (di sana kamu sudah login), lalu '
-            'unduh artifact APK terbaru dari tab Actions.',
-          ),
-          const SizedBox(height: 8),
-          FilledButton(
-            onPressed: _checkingUpdate ? null : _checkUpdate,
-            child: _checkingUpdate
-                ? const Text('Mengecek…')
-                : const Text('Cek Pembaruan'),
-          ),
-          if (_updateResult != null) ...[
-            const SizedBox(height: 8),
-            Text(_updateResult!.message),
-            if (_updateResult!.changelog != null &&
-                _updateResult!.changelog!.isNotEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 4),
-                child: Text('Yang baru:\n${_updateResult!.changelog!}'),
+            }),
+            const SizedBox(height: 32),
+            sectionTitle('Koneksi & host API'),
+            const Text(
+              'Semua data diambil lewat API asmr.one. "Otomatis" akan '
+              'pindah sendiri kalau sebuah host mati.',
+              style: TextStyle(color: WebColors.dim, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                _hostPill(null, 'Otomatis', _autoHost),
+                for (final h in AsmrApi.defaultHosts)
+                  _hostPill(h, _hostLabel(h), !_autoHost && _host == h),
+              ],
+            ),
+            const SizedBox(height: 12),
+            surfaceButton(
+              _testingHosts ? 'Menguji…' : 'Uji koneksi',
+              _testingHosts ? null : _testHosts,
+            ),
+            const SizedBox(height: 32),
+            sectionTitle('Akun asmr.one'),
+            const Text(
+              'Login di situs asmr.one TIDAK otomatis ikut ke aplikasi ini: '
+              'browser memisahkan penyimpanan per situs, dan APK tidak bisa '
+              'membaca login browser. Untuk memakai akunmu di sini, buka '
+              'asmr.one di browser, salin token dari localStorage (kunci '
+              '`token`), lalu tempel di bawah.',
+              style: TextStyle(color: WebColors.dim, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            if (_accountConnected) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 8,
+                ),
+                decoration: BoxDecoration(
+                  color: WebColors.surface,
+                  border: Border.all(color: WebColors.border),
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  _accountLabel.isNotEmpty
+                      ? '✓ Terhubung sebagai $_accountLabel'
+                      : '✓ Token tersimpan, tapi sesi tidak aktif lagi',
+                  style: bodyStyle(size: 13),
+                ),
               ),
-            if (_updateResult!.hasUpdate &&
-                _updateResult!.downloadUrl != null) ...[
               const SizedBox(height: 8),
-              FilledButton(
-                onPressed: () => _openDownload(_updateResult!.downloadUrl!),
-                child: const Text('Buka halaman unduhan'),
+              surfaceButton('Putuskan', _disconnectAccount),
+            ] else ...[
+              TextField(
+                controller: _tokenController,
+                obscureText: true,
+                style: bodyStyle(size: 14),
+                decoration: const InputDecoration(
+                  hintText: 'Tempel token sesi asmr.one…',
+                ),
               ),
-              const SizedBox(height: 4),
-              TextButton(
-                onPressed: () =>
-                    _openDownload(UpdateChecker.actionsPageUrl),
-                child: const Text('Buka tab Actions (artifact APK)'),
+              const SizedBox(height: 8),
+              pinkButton(
+                _checkingAccount ? 'Menghubungkan…' : 'Hubungkan',
+                _checkingAccount ? null : _connectAccount,
               ),
             ],
+            const SizedBox(height: 32),
+            sectionTitle('Backup data'),
+            const Text(
+              'Favorit, playlist, riwayat, dan setelan (termasuk kunci '
+              'Gemini) tersimpan di HP ini. Ekspor jadi satu file JSON; '
+              'token akun TIDAK ikut diekspor.',
+              style: TextStyle(color: WebColors.dim, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                pinkButton('Ekspor backup', _exportBackup),
+                const SizedBox(width: 8),
+                surfaceButton('Impor backup', _importBackup),
+              ],
+            ),
+            if (_backupInfo != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                _backupInfo!,
+                style: const TextStyle(
+                  color: WebColors.dim,
+                  fontSize: 12,
+                ),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Text(
+              '${deps.store.favorites.length} favorit · '
+              '${deps.store.playlists.length} playlist · '
+              '${deps.store.historyEntries.length} riwayat',
+              style: const TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
+            const SizedBox(height: 32),
+            sectionTitle('Pembaruan aplikasi'),
+            Text(
+              'Versi saat ini: $kAppVersion+$kAppBuildNumber',
+              style: bodyStyle(size: 14),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Aplikasi mengecek file version.json di repo GitHub, lalu '
+              'fallback ke GitHub Releases. Repo sudah publik, jadi cek '
+              'bisa jalan tanpa login.',
+              style: TextStyle(color: WebColors.dim, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            pinkButton(
+              _checkingUpdate ? 'Mengecek…' : 'Cek Pembaruan',
+              _checkingUpdate ? null : _checkUpdate,
+            ),
+            if (_updateResult != null) ...[
+              const SizedBox(height: 8),
+              Text(_updateResult!.message, style: bodyStyle(size: 14)),
+              if (_updateResult!.changelog != null &&
+                  _updateResult!.changelog!.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    'Yang baru:\n${_updateResult!.changelog!}',
+                    style: bodyStyle(size: 13, color: WebColors.dim),
+                  ),
+                ),
+              if (_updateResult!.hasUpdate &&
+                  _updateResult!.downloadUrl != null) ...[
+                const SizedBox(height: 8),
+                pinkButton(
+                  'Buka halaman unduhan',
+                  () => _openDownload(_updateResult!.downloadUrl!),
+                ),
+                const SizedBox(height: 4),
+                TextButton(
+                  onPressed: () => _openDownload(UpdateChecker.actionsPageUrl),
+                  child: const Text(
+                    'Buka tab Actions (artifact APK)',
+                    style: TextStyle(color: WebColors.accentDim),
+                  ),
+                ),
+              ],
+            ],
+            const SizedBox(height: 32),
+            const Text(
+              'Tentang\n'
+              'Suara ASMR v0.4.0 — proyek pribadi, bukan aplikasi resmi '
+              'asmr.one. Jangan dipublikasikan ke Play Store '
+              '(konten dewasa R18). Dukung kreator aslinya dengan membeli '
+              'karya di DLsite kalau memungkinkan.',
+              style: TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
           ],
-          const SizedBox(height: 16),
-          const Text(
-            'Tentang\n'
-            'Suara ASMR v0.3.0 — proyek pribadi, bukan aplikasi resmi '
-            'asmr.one. Jangan dipublikasikan ke Play Store '
-            '(konten dewasa R18). Dukung kreator aslinya dengan membeli '
-            'karya di DLsite kalau memungkinkan.',
-            style: TextStyle(color: Colors.grey),
+        ),
+      ),
+    );
+  }
+
+  Widget _hostPill(String? host, String label, bool active) {
+    final latency = host == null ? null : _hostLatency[host];
+    return GestureDetector(
+      onTap: () => _selectHost(host),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+        decoration: BoxDecoration(
+          color: active ? WebColors.accent : WebColors.surface,
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: active ? WebColors.accent : WebColors.border,
           ),
-        ],
+        ),
+        child: Text(
+          latency != null ? '$label · $latency' : label,
+          style: TextStyle(
+            fontSize: 13,
+            fontWeight: FontWeight.w600,
+            color: active ? Colors.white : WebColors.dim,
+          ),
+        ),
       ),
     );
   }

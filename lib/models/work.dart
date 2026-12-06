@@ -30,6 +30,7 @@ class Work {
     this.reviewCount,
     this.nsfw = false,
     this.progress,
+    this.hasSubtitle = false,
   });
 
   final int id;
@@ -44,6 +45,10 @@ class Work {
   final int? reviewCount;
   final bool nsfw;
   final String? progress;
+
+  /// Karya diketahui punya subtitle (dari filter "Bersubtitle saja" /
+  /// field API). Default false — jangan klaim SUB kalau belum tahu.
+  final bool hasSubtitle;
 
   /// ID 8 digit dengan nol di depan, dipakai endpoint workinfo.
   String get idPadded => id.toString().padLeft(8, '0');
@@ -64,6 +69,7 @@ class Work {
         'review_count': reviewCount,
         'nsfw': nsfw,
         'progress': progress,
+        'has_subtitle': hasSubtitle,
       };
 
   factory Work.fromJson(Map<String, dynamic> json) {
@@ -105,6 +111,9 @@ class Work {
       reviewCount: asInt(json['review_count']),
       nsfw: json['nsfw'] == true,
       progress: json['progress']?.toString(),
+      hasSubtitle: json['has_subtitle'] == true ||
+          json['subtitle'] == 1 ||
+          json['subtitle'] == true,
     );
   }
 }

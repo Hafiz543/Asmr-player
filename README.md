@@ -13,6 +13,77 @@ subtitle terjemahan Jepang → Indonesia.
 > Repo ini dibuat **publik** oleh Fiz pada 2026-12-06 supaya Cek
 > Pembaruan bisa jalan tanpa login (sebelumnya private).
 
+## Fitur v0.4.0 (baru di v0.4.0, dari v0.3.0)
+
+- **Tampilan APK kini mirip web Suara ASMR Server ("beneran mirip 100%"
+  sebisa mungkin di Flutter)** — token desain web dipakai 1:1:
+  gelap saja (`#131016` / `#1e1822` / `#282030`, aksen `#ff5d73`),
+  font **Sora** untuk judul (dibundel sebagai base64 di
+  `lib/ui/sora_font.dart` supaya tetap offline — file `.ttf` tidak bisa
+  di-push ke GitHub lewat API, jadi tidak dideklarasikan di pubspec),
+  semua kontrol pill, tanpa AppBar judul, tanpa bottom navigation bar.
+- **6 tab pill di atas (wrap 2 baris di HP): Katalog, Favorit, Playlist,
+  Riwayat, Unduhan, Setelan.** Katalog: search bar sticky + tombol
+  "Cari", sort Terbaru/Rilis/Paling laris/Rating, toggle "Bersubtitle
+  saja", hitungan "62.978 work", grid 2 kolom, tombol "Muat lagi"
+  (20 work per halaman). Kartu karya: badge SUB, badge RJ, tombol hati,
+  judul 2 baris, circle, "<n> unduhan · ★ rating".
+- **Detail karya ala web**: bar "‹ Kembali", cover 128/176px, chip RJ /
+  Bersubtitle / Rilis / unduhan / rating / harga, "Pengisi suara: ...",
+  tombol favorit pill, "Putar semua" + "Unduh semua" (dengan status
+  "Mengunduh track X dari N…" yang hilang setelah 5 detik), daftar track
+  per folder, tombol + untuk tambah ke playlist, file non-audio
+  (subtitle berlabel "Subtitle").
+- **Mini player baru**: progress bar aksen di tepi atas, baris subtitle
+  aktif sebagai baris kedua, sisa sleep timer, tombol play 44px pink,
+  X untuk berhenti total.
+- **Full player baru**: tutup chevron-down, "♪ RJxxxxxxxx", cover 320px
+  radius 24, slider custom (track 6px, thumb putih 18px), transport
+  prev/play 64px/next (redup di ujung antrean), pill kecepatan siklus
+  0.5x–2x, "Unduh", "Potong", sleep timer Mati/15/30/60 mnt +
+  "Berhenti dalam mm:ss", subtitle Mati/Asli/Indonesia + tombol
+  "Terjemahkan", daftar cue max 288px dengan auto-scroll ke baris aktif
+  dan ketuk untuk loncat, footer "Track n dari total".
+- **Panel Potong audio**: slider + kolom mm:ss untuk Mulai/Akhir
+  (langkah 0,5 dtk, validasi akhir ≥ mulai + 0,5 dtk), checkbox loop,
+  "Putar potongan" (segmen diputar dari audio yang sudah dimuat,
+  diulang kalau loop), "Unduh potongan (WAV)" dan "Matikan potongan".
+- **Playlist (baru di APK)**: buat playlist, detail playlist (putar
+  semua berurutan, ganti nama, hapus dengan konfirmasi), tambah track
+  dari detail lewat bottom sheet (tutup otomatis ~450 ms setelah
+  ditambah).
+- **Riwayat (baru, posisi tersimpan)**: maks 40 entri, progress bar,
+  meta "posisi / durasi · tanggal", tombol resume (lanjut dari posisi
+  tersimpan; kalau file sudah diunduh, resume jalan offline tanpa
+  internet), hapus per entri / hapus semua.
+- **Tab Unduhan (baru, fitur APK yang tidak ada di web)**: daftar file
+  yang tersimpan di HP, total ukuran penyimpanan, putar offline,
+  hapus per item.
+- **Setelan ala web (5 seksi + Pembaruan aplikasi)**: Subtitle (font
+  80–160% + preview, offset ±2000 ms, dua bahasa), Terjemahan Gemini
+  (kunci + mode Otomatis/Offline/Gemini + unduh model offline + hapus
+  cache), Koneksi & host API (Otomatis + 4 host dengan latensi "· n ms"
+  setelah Uji koneksi), Akun asmr.one (tempel token sesi, status
+  terhubung), Backup data (ekspor/impor JSON `suara-asmr` v1 — token
+  akun TIDAK ikut diekspor; ekspor menyimpan file
+  `suara-asmr-backup-yyyy-mm-dd.json` di folder dokumen app + menyalin
+  JSON ke clipboard; impor lewat tempel JSON). **Cek Pembaruan tetap
+  ada** (seksi ke-6). Tidak ada mode terang.
+- Semua yang dijaga dari v0.3.0 tetap ada: startup offline-first (home
+  langsung terbuka, katalog tersimpan ditampilkan offline), terjemahan
+  offline ML Kit, cache terjemahan, backup JSON.
+
+Yang TIDAK bisa 100% sama dengan web (jujur): unduh potongan WAV hanya
+bisa dibuat dari file WAV yang sudah diunduh — Dart murni tidak bisa
+mengubah MP3/M4A menjadi WAV di HP (tombolnya menampilkan alasan ini,
+bukan gagal diam-diam); "Terhubung sebagai <nama>" menampilkan nama
+hanya kalau server mengembalikannya, kalau tidak tampil "Token
+tersimpan, tapi sesi tidak aktif lagi" / "Terhubung (nama tidak
+diketahui)"; badge SUB di kartu hanya muncul kalau karya diketahui
+ber-subtitle (filter subtitle / field API), bukan ditebak; font Sora
+adalah file TTF asli Google Fonts yang dibundel sebagai base64 di kode,
+bukan file `.ttf` di repo (file biner tidak bisa di-push lewat API).
+
 ## Fitur v0.3.0 (baru di v0.3.0, dari v0.2.0)
 
 - **Offline-first / langsung terbuka tanpa internet** — aplikasi tidak

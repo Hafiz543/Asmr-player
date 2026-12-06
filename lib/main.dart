@@ -11,6 +11,8 @@ import 'services/download_service.dart';
 import 'subtitle/offline_translator.dart';
 import 'subtitle/translator.dart';
 import 'ui/home_page.dart';
+import 'ui/sora_font.dart';
+import 'ui/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -31,9 +33,19 @@ Future<void> main() async {
       androidNotificationOngoing: true,
     ).catchError((_) {}),
   );
+  // Font Sora dibundel sebagai base64 di kode (lib/ui/sora_font.dart)
+  // — dimuat lokal dari memori, tanpa jaringan. Gagal dimuat pun tidak
+  // memblokir: aplikasi jalan dengan font sistem.
+  await loadSoraFonts();
   // AppStore.load hanya membaca SharedPreferences lokal (milidetik).
   final store = await AppStore.load();
-  final api = AsmrApi(baseUrl: store.apiHost);
+  final api = AsmrApi(
+    baseUrl: store.apiHostAuto ? null : store.apiHost,
+  );
+  // Token akun yang pernah dihubungkan dipakai lagi (bukan login guest).
+  if (store.accountToken.isNotEmpty) {
+    api.setToken(store.accountToken);
+  }
   final player = PlayerService();
   final deps = AppDeps(
     api: api,
@@ -57,28 +69,13 @@ class AsmrApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // Gelap saja, seperti web — tidak ada mode terang.
     return MaterialApp(
       title: 'Suara ASMR',
       debugShowCheckedModeBanner: false,
-      themeMode: switch (deps.store.themeMode) {
-        'dark' => ThemeMode.dark,
-        'light' => ThemeMode.light,
-        _ => ThemeMode.system,
-      },
-      theme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF7C5CFF),
-          brightness: Brightness.light,
-        ),
-        useMaterial3: true,
-      ),
-      darkTheme: ThemeData(
-        colorScheme: ColorScheme.fromSeed(
-          seedColor: const Color(0xFF7C5CFF),
-          brightness: Brightness.dark,
-        ),
-        useMaterial3: true,
-      ),
+      theme: webTheme(),
+      darkTheme: webTheme(),
+      themeMode: ThemeMode.dark,
       home: HomePage(deps: deps),
     );
   }

@@ -1,7 +1,7 @@
 {
     "apk_artifact_name": "asmr-player-release-apk",
-    "build": 3,
-    "changelog": "Aplikasi langsung terbuka tanpa internet (offline-first): Beranda menampilkan katalog tersimpan, login guest di latar belakang, dan pesan error jujur + tombol Coba lagi.",
+    "build": 4,
+    "changelog": "Tampilan APK kini mirip web Suara ASMR (font Sora, 6 tab pill, mini player + full player baru, playlist, riwayat dengan posisi, panel potong audio) + tab Unduhan untuk file yang tersimpan di HP.",
     "repo": "Hafiz543/asmr-player",
-    "version": "0.3.0"
+    "version": "0.4.0"
 }

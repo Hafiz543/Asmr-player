@@ -1,14 +1,18 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../api/asmr_api.dart';
+import '../models/library.dart';
 import '../models/work.dart';
 import '../subtitle/translator.dart';
 
-/// Penyimpanan lokal: pengaturan, favorit, riwayat, cache terjemahan.
-/// Semua tersimpan di HP, tidak dikirim ke mana pun.
-class AppStore {
+/// Penyimpanan lokal: pengaturan, favorit, riwayat, playlist, unduhan,
+/// cache terjemahan. Semua tersimpan di HP, tidak dikirim ke mana pun.
+/// v0.4.0: AppStore adalah ChangeNotifier supaya tab Katalog / Favorit /
+/// Playlist / Riwayat / Unduhan langsung refresh saat data berubah.
+class AppStore extends ChangeNotifier {
   AppStore._(this._prefs);
   final SharedPreferences _prefs;
 
@@ -17,10 +21,30 @@ class AppStore {
     return AppStore._(prefs);
   }
 
-  // ---- Pengaturan -------------------------------------------------------
+  // ---- Host API ---------------------------------------------------------
   String get apiHost =>
       _prefs.getString('api_host') ?? AsmrApi.defaultHosts.first;
   Future<void> setApiHost(String v) => _prefs.setString('api_host', v);
+
+  /// true = host "Otomatis" (pakai host default + fallback otomatis).
+  bool get apiHostAuto => _prefs.getBool('api_host_auto') ?? true;
+  Future<void> setApiHostAuto(bool v) =>
+      _prefs.setBool('api_host_auto', v);
+
+  // ---- Akun asmr.one (token sesi, BUKAN login guest) -------------------
+  /// Token sesi akun user (ditempel dari localStorage asmr.one, key
+  /// `token`). TIDAK PERNAH ikut diekspor di backup.
+  String get accountToken => _prefs.getString('account_token') ?? '';
+  Future<void> setAccountToken(String v) =>
+      _prefs.setString('account_token', v);
+  String get accountName => _prefs.getString('account_name') ?? '';
+  Future<void> setAccountName(String v) =>
+      _prefs.setString('account_name', v);
+  Future<void> clearAccount() async {
+    await _prefs.remove('account_token');
+    await _prefs.remove('account_name');
+    notifyListeners();
+  }
 
   String get geminiKey => _prefs.getString('gemini_key') ?? '';
   Future<void> setGeminiKey(String v) => _prefs.setString('gemini_key', v);
@@ -46,13 +70,45 @@ class AppStore {
   bool get onlySubtitle => _prefs.getBool('only_subtitle') ?? false;
   Future<void> setOnlySubtitle(bool v) => _prefs.setBool('only_subtitle', v);
 
-  double get subtitleSize => _prefs.getDouble('subtitle_size') ?? 18;
+  /// Skala font subtitle ala web: 0.8–1.6 (80–160%), default 1.0.
+  /// subtitleSize lama dipertahankan sebagai turunan (16 * skala) supaya
+  /// kode lama yang membacanya tidak rusak.
+  double get subtitleScale {
+    final v = _prefs.getDouble('subtitle_scale');
+    if (v != null) return v.clamp(0.8, 1.6);
+    return 1.0;
+  }
+
+  Future<void> setSubtitleScale(double v) async {
+    await _prefs.setDouble('subtitle_scale', v.clamp(0.8, 1.6));
+    notifyListeners();
+  }
+
+  double get subtitleSize => 16 * subtitleScale;
   Future<void> setSubtitleSize(double v) =>
-      _prefs.setDouble('subtitle_size', v);
+      setSubtitleScale(v / 16);
 
   int get subtitleOffsetMs => _prefs.getInt('subtitle_offset_ms') ?? 0;
   Future<void> setSubtitleOffsetMs(int v) =>
       _prefs.setInt('subtitle_offset_ms', v);
+
+  /// Mode subtitle pemutar: 'mati' | 'asli' | 'indonesia'. Default 'asli'.
+  String get subtitleMode {
+    final v = _prefs.getString('subtitle_mode') ?? 'asli';
+    return (v == 'mati' || v == 'indonesia') ? v : 'asli';
+  }
+
+  Future<void> setSubtitleMode(String v) async {
+    await _prefs.setString('subtitle_mode', v);
+    notifyListeners();
+  }
+
+  /// Tampilkan dua bahasa (asli + terjemahan) bersamaan di pemutar.
+  bool get subtitleDual => _prefs.getBool('subtitle_dual') ?? true;
+  Future<void> setSubtitleDual(bool v) async {
+    await _prefs.setBool('subtitle_dual', v);
+    notifyListeners();
+  }
 
   bool get dynamicColor => _prefs.getBool('dynamic_color') ?? true;
   Future<void> setDynamicColor(bool v) =>
@@ -78,9 +134,314 @@ class AppStore {
       'favorites',
       fav.map((e) => '$e').toList(),
     );
+    notifyListeners();
   }
 
   bool isFavorite(int workId) => favorites.contains(workId);
+
+  /// Karya favorit lengkap (judul/cover) supaya tab Favorit bisa tampil
+  /// offline tanpa fetch ulang per ID. Disimpan berdampingan dengan
+  /// daftar ID lama (yang tetap jadi sumber kebenaran).
+  List<Work> get favoriteWorks {
+    final raw = _prefs.getString('favorite_works');
+    final works = decodeJsonList<Work>(raw, Work.fromJson);
+    final ids = favorites;
+    return works.where((w) => ids.contains(w.id)).toList();
+  }
+
+  Future<void> setFavorite(Work work, bool fav) async {
+    final ids = favorites;
+    final works = favoriteWorks;
+    if (fav) {
+      ids.add(work.id);
+      if (!works.any((w) => w.id == work.id)) works.add(work);
+    } else {
+      ids.remove(work.id);
+      works.removeWhere((w) => w.id == work.id);
+    }
+    await _prefs.setStringList(
+      'favorites',
+      ids.map((e) => '$e').toList(),
+    );
+    await _prefs.setString(
+      'favorite_works',
+      encodeJsonList(works.map((w) => w.toJson()).toList()),
+    );
+    notifyListeners();
+  }
+
+  // ---- Riwayat (maks 40 entri, terbaru dulu) ---------------------------
+  /// Entri riwayat baru (dengan posisi putar). Menggantikan daftar ID
+  /// lama untuk tampilan; `history` lama tetap dipertahankan di bawah
+  /// untuk kompatibilitas.
+  List<HistoryEntry> get historyEntries =>
+      decodeJsonList<HistoryEntry>(
+        _prefs.getString('history_entries'),
+        HistoryEntry.fromJson,
+      );
+
+  Future<void> saveHistoryEntry(HistoryEntry entry) async {
+    final list =
+        historyEntries.where((e) => e.key != entry.key).toList();
+    list.insert(0, entry);
+    await _prefs.setString(
+      'history_entries',
+      encodeJsonList(
+        list.take(40).map((e) => e.toJson()).toList(),
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<void> removeHistoryEntry(String key) async {
+    final list = historyEntries.where((e) => e.key != key).toList();
+    await _prefs.setString(
+      'history_entries',
+      encodeJsonList(list.map((e) => e.toJson()).toList()),
+    );
+    notifyListeners();
+  }
+
+  Future<void> clearHistoryEntries() async {
+    await _prefs.remove('history_entries');
+    notifyListeners();
+  }
+
+  // ---- Playlist ----------------------------------------------------------
+  List<Playlist> get playlists =>
+      decodeJsonList<Playlist>(_prefs.getString('playlists'), Playlist.fromJson);
+
+  Future<void> _savePlaylists(List<Playlist> list) async {
+    await _prefs.setString(
+      'playlists',
+      encodeJsonList(list.map((p) => p.toJson()).toList()),
+    );
+    notifyListeners();
+  }
+
+  Future<Playlist> createPlaylist(String name) async {
+    final list = playlists;
+    final pl = Playlist(
+      id: DateTime.now().millisecondsSinceEpoch.toString(),
+      name: name.trim().isEmpty ? 'Playlist' : name.trim(),
+    );
+    list.add(pl);
+    await _savePlaylists(list);
+    return pl;
+  }
+
+  Future<void> renamePlaylist(String id, String name) async {
+    final list = playlists
+        .map((p) => p.id == id ? p.copyWith(name: name.trim()) : p)
+        .toList();
+    await _savePlaylists(list);
+  }
+
+  Future<void> deletePlaylist(String id) async {
+    final list = playlists.where((p) => p.id != id).toList();
+    await _savePlaylists(list);
+  }
+
+  /// Tambah track ke playlist. Return false kalau sudah ada.
+  Future<bool> addTrackToPlaylist(String playlistId, PlaylistTrack t) async {
+    final list = playlists;
+    var added = false;
+    final next = list.map((p) {
+      if (p.id != playlistId) return p;
+      if (p.tracks.any((e) => e.key == t.key)) return p;
+      added = true;
+      return p.copyWith(tracks: [...p.tracks, t]);
+    }).toList();
+    if (added) await _savePlaylists(next);
+    return added;
+  }
+
+  Future<void> removeTrackFromPlaylist(
+    String playlistId,
+    String trackKey,
+  ) async {
+    final list = playlists.map((p) {
+      if (p.id != playlistId) return p;
+      return p.copyWith(
+        tracks: p.tracks.where((t) => t.key != trackKey).toList(),
+      );
+    }).toList();
+    await _savePlaylists(list);
+  }
+
+  // ---- Catatan unduhan ---------------------------------------------------
+  List<DownloadRecord> get downloadRecords => decodeJsonList<DownloadRecord>(
+        _prefs.getString('download_records'),
+        DownloadRecord.fromJson,
+      );
+
+  Future<void> recordDownload(DownloadRecord rec) async {
+    final list = downloadRecords
+        .where((r) => r.fileName != rec.fileName)
+        .toList();
+    list.insert(0, rec);
+    await _prefs.setString(
+      'download_records',
+      encodeJsonList(list.map((r) => r.toJson()).toList()),
+    );
+    notifyListeners();
+  }
+
+  Future<void> removeDownloadRecord(String fileName) async {
+    final list =
+        downloadRecords.where((r) => r.fileName != fileName).toList();
+    await _prefs.setString(
+      'download_records',
+      encodeJsonList(list.map((r) => r.toJson()).toList()),
+    );
+    notifyListeners();
+  }
+
+  // ---- Backup (format web: {app:"suara-asmr", version:1}) --------------
+  /// Bangun JSON backup. Token akun TIDAK ikut diekspor (seperti web).
+  Map<String, dynamic> exportBackup() => {
+        'app': 'suara-asmr',
+        'version': 1,
+        'exportedAt': DateTime.now().toIso8601String(),
+        'favorites': favoriteWorks.map((w) => w.toJson()).toList(),
+        'favoriteIds': favorites.toList(),
+        'playlists': playlists.map((p) => p.toJson()).toList(),
+        'history': historyEntries.map((e) => e.toJson()).toList(),
+        'downloadRecords':
+            downloadRecords.map((r) => r.toJson()).toList(),
+        'settings': {
+          'apiHost': apiHost,
+          'apiHostAuto': apiHostAuto,
+          'geminiKey': geminiKey,
+          'translationMode': translationMode,
+          'translateEnabled': translateEnabled,
+          'onlySubtitle': onlySubtitle,
+          'subtitleScale': subtitleScale,
+          'subtitleOffsetMs': subtitleOffsetMs,
+          'subtitleMode': subtitleMode,
+          'subtitleDual': subtitleDual,
+        },
+      };
+
+  /// Pulihkan dari JSON backup. Mengembalikan ringkasan jumlah yang
+  /// dipulihkan. Throw FormatException kalau formatnya bukan backup
+  /// Suara ASMR.
+  Future<Map<String, int>> importBackup(String raw) async {
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map<String, dynamic> ||
+        decoded['app'] != 'suara-asmr') {
+      throw const FormatException('Bukan file backup Suara ASMR.');
+    }
+    var favCount = 0;
+    var plCount = 0;
+    var histCount = 0;
+    final favWorks = (decoded['favorites'] as List?)
+            ?.whereType<Map<String, dynamic>>()
+            .map((e) {
+              try {
+                return Work.fromJson(e);
+              } catch (_) {
+                return null;
+              }
+            })
+            .whereType<Work>()
+            .toList() ??
+        [];
+    if (favWorks.isNotEmpty) {
+      await _prefs.setString(
+        'favorite_works',
+        encodeJsonList(favWorks.map((w) => w.toJson()).toList()),
+      );
+      final ids = (decoded['favoriteIds'] as List?)
+              ?.map((e) => int.tryParse('$e'))
+              .whereType<int>()
+              .toSet() ??
+          favWorks.map((w) => w.id).toSet();
+      await _prefs.setStringList(
+        'favorites',
+        ids.map((e) => '$e').toList(),
+      );
+      favCount = ids.length;
+    }
+    final pls = (decoded['playlists'] as List?)
+            ?.whereType<Map<String, dynamic>>()
+            .map((e) {
+              try {
+                return Playlist.fromJson(e);
+              } catch (_) {
+                return null;
+              }
+            })
+            .whereType<Playlist>()
+            .toList() ??
+        [];
+    if (pls.isNotEmpty) {
+      await _prefs.setString(
+        'playlists',
+        encodeJsonList(pls.map((p) => p.toJson()).toList()),
+      );
+      plCount = pls.length;
+    }
+    final hist = (decoded['history'] as List?)
+            ?.whereType<Map<String, dynamic>>()
+            .map((e) {
+              try {
+                return HistoryEntry.fromJson(e);
+              } catch (_) {
+                return null;
+              }
+            })
+            .whereType<HistoryEntry>()
+            .toList() ??
+        [];
+    if (hist.isNotEmpty) {
+      await _prefs.setString(
+        'history_entries',
+        encodeJsonList(hist.take(40).map((e) => e.toJson()).toList()),
+      );
+      histCount = hist.length;
+    }
+    final settings = decoded['settings'];
+    if (settings is Map<String, dynamic>) {
+      final s = settings;
+      if (s['geminiKey'] is String) {
+        await _prefs.setString('gemini_key', s['geminiKey'] as String);
+      }
+      if (s['translationMode'] is String) {
+        await _prefs.setString(
+          'translation_mode',
+          s['translationMode'] as String,
+        );
+      }
+      if (s['subtitleScale'] is num) {
+        await _prefs.setDouble(
+          'subtitle_scale',
+          (s['subtitleScale'] as num).toDouble(),
+        );
+      }
+      if (s['subtitleOffsetMs'] is num) {
+        await _prefs.setInt(
+          'subtitle_offset_ms',
+          (s['subtitleOffsetMs'] as num).toInt(),
+        );
+      }
+      if (s['subtitleMode'] is String) {
+        await _prefs.setString('subtitle_mode', s['subtitleMode'] as String);
+      }
+      if (s['subtitleDual'] is bool) {
+        await _prefs.setBool('subtitle_dual', s['subtitleDual'] as bool);
+      }
+      if (s['onlySubtitle'] is bool) {
+        await _prefs.setBool('only_subtitle', s['onlySubtitle'] as bool);
+      }
+    }
+    notifyListeners();
+    return {
+      'favorites': favCount,
+      'playlists': plCount,
+      'history': histCount,
+    };
+  }
 
   // ---- Riwayat (maks 100, terbaru dulu) ---------------------------------
   List<int> get history {

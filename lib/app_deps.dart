@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 import 'api/asmr_api.dart';
 import 'player/player_service.dart';
 import 'services/app_store.dart';
@@ -23,6 +25,10 @@ class AppDeps {
   final DownloadService downloads;
   final GeminiTranslator translator;
   final OfflineTranslator offlineTranslator;
+
+  /// Baris subtitle yang sedang aktif (untuk baris kedua mini player).
+  /// Diperbarui PlayerPage lewat post-frame callback.
+  final ValueNotifier<String?> activeSubtitleLine = ValueNotifier(null);
 
   String streamUrlFor(String? mediaStreamUrl, String hash) {
     if (mediaStreamUrl != null && mediaStreamUrl.isNotEmpty) {
