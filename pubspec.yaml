@@ -1,0 +1,31 @@
+name: asmr_player
+description: "Pemutar ASMR online pribadi dengan subtitle terjemahan Indonesia."
+# Proyek pribadi, jangan dipublikasikan ke pub.dev / Play Store.
+publish_to: 'none'
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.13.7
+
+dependencies:
+  flutter:
+    sdk: flutter
+  cupertino_icons: ^1.0.8
+  # Pemutar audio + background playback.
+  just_audio: ^0.10.5
+  just_audio_background: ^0.0.1-beta.16
+  # HTTP (API asmr.one + unduh file) + gambar cover.
+  dio: ^5.9.0
+  cached_network_image: ^3.4.1
+  # Penyimpanan lokal: pengaturan, favorit, riwayat, cache terjemahan.
+  shared_preferences: ^2.5.3
+  path_provider: ^2.1.5
+  path: ^1.9.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

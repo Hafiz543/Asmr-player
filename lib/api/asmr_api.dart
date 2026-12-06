@@ -1,0 +1,270 @@
+import 'dart:convert';
+
+import 'package:dio/dio.dart';
+
+import '../models/work.dart';
+
+/// Client API asmr.one (Kikoeru).
+///
+/// - Base API bisa diganti di Pengaturan; default api.asmr-200.com,
+///   fallback api.asmr.one / api.asmr-100.com / api.asmr-300.com.
+/// - Login guest: POST /api/auth/me {name: guest, password: guest}
+///   -> JWT. Token baru diambil tiap awal aplikasi, diperbarui saat 401,
+///   TIDAK pernah di-hardcode.
+/// - Header wajib: Accept-Language zh-CN (blokir region Juli 2026
+///   mengecek header ini), Origin/Referer https://asmr.one.
+/// - Guest dibatasi kecepatannya; itu normal, bukan bug aplikasi.
+class AsmrApi {
+  AsmrApi({String? baseUrl, Dio? dio})
+      : _baseUrl = (baseUrl ?? defaultHosts.first).replaceAll(RegExp(r'/$'), ''),
+        _dio = dio ??
+            Dio(BaseOptions(
+              connectTimeout: const Duration(seconds: 20),
+              receiveTimeout: const Duration(seconds: 60),
+              headers: {
+                'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+                'User-Agent':
+                    'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 '
+                        '(KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36',
+                'Origin': 'https://asmr.one',
+                'Referer': 'https://asmr.one/',
+                'Accept': 'application/json, text/plain, */*',
+              },
+            ));
+
+  static const List<String> defaultHosts = [
+    'https://api.asmr-200.com',
+    'https://api.asmr.one',
+    'https://api.asmr-100.com',
+    'https://api.asmr-300.com',
+  ];
+
+  static const String webBase = 'https://asmr.one';
+
+  String _baseUrl;
+  final Dio _dio;
+  String? _token;
+
+  String get baseUrl => _baseUrl;
+  String? get token => _token;
+  bool get hasToken => _token != null && _token!.isNotEmpty;
+
+  void setBaseUrl(String url) {
+    _baseUrl = url.replaceAll(RegExp(r'/$'), '');
+    _token = null;
+  }
+
+  void setToken(String token) => _token = token;
+
+  Map<String, String> get _authHeaders =>
+      hasToken ? {'Authorization': 'Bearer $_token'} : {};
+
+  /// Bangun URL lengkap tanpa memanggil jaringan (dipakai unit test).
+  String url(String path) => '$_baseUrl$path';
+
+  String streamUrl(String hash) =>
+      '$_baseUrl/api/media/stream/$hash?token=${Uri.encodeComponent(_token ?? '')}';
+
+  String downloadUrl(String hash) =>
+      '$_baseUrl/api/media/download/$hash?token=${Uri.encodeComponent(_token ?? '')}';
+
+  String coverUrl(String hashOrId) => '$_baseUrl/api/cover/$hashOrId';
+
+  Future<T> _withFallback<T>(Future<T> Function() run) async {
+    try {
+      return await run();
+    } on DioException catch (e) {
+      // 401 -> coba login ulang sekali, lalu lempar apa adanya.
+      if (e.response?.statusCode == 401 && hasToken) {
+        _token = null;
+        await loginGuest();
+        return await run();
+      }
+      rethrow;
+    }
+  }
+
+  /// Login guest. Mengembalikan JWT.
+  Future<String> loginGuest() async {
+    DioException? lastError;
+    // Coba host yang sedang dipakai dulu, lalu fallback ke host lain.
+    final hosts = [_baseUrl, ...defaultHosts.where((h) => h != _baseUrl)];
+    for (final host in hosts) {
+      try {
+        final res = await _dio.post(
+          '$host/api/auth/me',
+          data: {'name': 'guest', 'password': 'guest'},
+          options: Options(headers: _authHeaders),
+        );
+        final data = res.data;
+        final token = _tokenFrom(data);
+        if (token != null && token.isNotEmpty) {
+          _baseUrl = host;
+          _token = token;
+          return token;
+        }
+      } on DioException catch (e) {
+        lastError = e;
+        continue;
+      }
+    }
+    throw lastError ?? DioException(requestOptions: RequestOptions(path: '/api/auth/me'));
+  }
+
+  static String? _tokenFrom(dynamic data) {
+    if (data is String) return data;
+    if (data is Map<String, dynamic>) {
+      for (final key in ['token', 'jwt', 'access_token']) {
+        final v = data[key];
+        if (v is String && v.isNotEmpty) return v;
+      }
+      final nested = data['data'];
+      if (nested is Map<String, dynamic>) return _tokenFrom(nested);
+    }
+    return null;
+  }
+
+  Future<void> ensureLoggedIn() async {
+    if (!hasToken) await loginGuest();
+  }
+
+  Future<WorksPage> getWorks({
+    int page = 1,
+    int pageSize = 20,
+    String order = 'create_date',
+    String sort = 'desc',
+    bool onlySubtitle = false,
+  }) async {
+    return _withFallback(() async {
+      await ensureLoggedIn();
+      final res = await _dio.get(
+        '$_baseUrl/api/works',
+        queryParameters: {
+          'order': order,
+          'sort': sort,
+          'page': page,
+          'pageSize': pageSize,
+          'subtitle': onlySubtitle ? 1 : 0,
+        },
+        options: Options(headers: _authHeaders),
+      );
+      return WorksPage.fromJson(_asMap(res.data));
+    });
+  }
+
+  Future<WorksPage> search(
+    String keyword, {
+    int page = 1,
+    int pageSize = 20,
+    String order = 'dl_count',
+    bool onlySubtitle = false,
+    bool includeTranslationWorks = true,
+  }) async {
+    return _withFallback(() async {
+      await ensureLoggedIn();
+      final res = await _dio.get(
+        '$_baseUrl/api/search/${Uri.encodeComponent(keyword)}',
+        queryParameters: {
+          'order': order,
+          'sort': 'desc',
+          'page': page,
+          'pageSize': pageSize,
+          'subtitle': onlySubtitle ? 1 : 0,
+          'includeTranslationWorks': includeTranslationWorks,
+        },
+        options: Options(headers: _authHeaders),
+      );
+      return WorksPage.fromJson(_asMap(res.data));
+    });
+  }
+
+  /// Detail work. Coba /api/work/:id dulu, fallback /api/workinfo/:id.
+  Future<Work> getWork(int id) async {
+    return _withFallback(() async {
+      await ensureLoggedIn();
+      try {
+        final res = await _dio.get(
+          '$_baseUrl/api/work/$id',
+          options: Options(headers: _authHeaders),
+        );
+        return Work.fromJson(_asMap(res.data));
+      } on DioException catch (e) {
+        if (e.response?.statusCode == 404) {
+          final res = await _dio.get(
+            '$_baseUrl/api/workinfo/${id.toString().padLeft(8, '0')}',
+            options: Options(headers: _authHeaders),
+          );
+          return Work.fromJson(_asMap(res.data));
+        }
+        rethrow;
+      }
+    });
+  }
+
+  /// Pohon file/track sebuah work.
+  Future<List<TrackNode>> getTracks(int id) async {
+    return _withFallback(() async {
+      await ensureLoggedIn();
+      final res = await _dio.get(
+        '$_baseUrl/api/tracks/$id',
+        options: Options(headers: _authHeaders),
+      );
+      final data = res.data;
+      final list = data is List
+          ? data
+          : (data is Map<String, dynamic>
+              ? (data['tracks'] ?? data['children'] ?? [])
+              : []);
+      if (list is! List) return <TrackNode>[];
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(TrackNode.fromJson)
+          .toList();
+    });
+  }
+
+  /// Cek apakah file audio punya LRC. Mengembalikan hash subtitle atau null.
+  Future<String?> checkLrc(String fileHash) async {
+    await ensureLoggedIn();
+    try {
+      final res = await _dio.get(
+        '$_baseUrl/api/media/check-lrc/$fileHash',
+        queryParameters: {'token': _token},
+        options: Options(headers: _authHeaders),
+      );
+      final data = _asMap(res.data);
+      if (data['result'] == true && data['hash'] is String) {
+        return data['hash'] as String;
+      }
+    } on DioException {
+      return null;
+    }
+    return null;
+  }
+
+  /// Ambil isi file teks (subtitle) lewat endpoint stream.
+  /// [node] bisa pakai mediaStreamUrl kalau ada, kalau tidak bangun dari hash.
+  Future<String> fetchText(TrackNode node) async {
+    await ensureLoggedIn();
+    final url = node.mediaStreamUrl ?? streamUrl(node.hash);
+    final res = await _dio.get<String>(
+      url,
+      options: Options(
+        headers: _authHeaders,
+        responseType: ResponseType.plain,
+      ),
+    );
+    return res.data ?? '';
+  }
+
+  static Map<String, dynamic> _asMap(dynamic data) {
+    if (data is Map<String, dynamic>) return data;
+    if (data is String) {
+      try {
+        final decoded = jsonDecode(data);
+        if (decoded is Map<String, dynamic>) return decoded;
+      } catch (_) {}
+    }
+    return <String, dynamic>{};
+  }
+}
