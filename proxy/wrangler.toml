@@ -1,0 +1,6 @@
+# Konfigurasi Cloudflare Workers untuk proxy Suara ASMR.
+# Dipakai kalau deploy manual lewat Wrangler (lihat README.md).
+# Tidak ada secret di file ini.
+name = "suara-asmr-proxy"
+main = "worker.js"
+compatibility_date = "2026-12-07"

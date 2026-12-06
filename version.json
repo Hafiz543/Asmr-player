@@ -1,7 +1,7 @@
 {
     "apk_artifact_name": "asmr-player-release-apk",
-    "build": 5,
-    "changelog": "Tampilan APK kini mirip situs asli asmr.one (tema terang, header biru Kikoeru, drawer, Popular works, sort 13 opsi, paginasi bernomor, tampilan grid/list/compact, pemilih bahasa) + perbaikan startup: aplikasi bisa dibuka tanpa VPN/internet.",
+    "build": 6,
+    "changelog": "Katalog tanpa VPN: fallback otomatis ke-4 host api.asmr-* kalau satu gagal, + proxy Cloudflare Worker sendiri (deploy dari folder proxy/, tempel URL-nya di Setelan) supaya katalog, streaming, dan unduhan jalan tanpa VPN dari nol.",
     "repo": "Hafiz543/asmr-player",
-    "version": "0.5.0"
+    "version": "0.6.0"
 }

@@ -31,6 +31,30 @@ class AppStore extends ChangeNotifier {
   Future<void> setApiHostAuto(bool v) =>
       _prefs.setBool('api_host_auto', v);
 
+  // ---- Proxy sendiri (Cloudflare Worker, tanpa VPN) — v0.6.0 --------
+  /// URL proxy Cloudflare Worker milik user, '' kalau tidak dipakai.
+  /// Kalau diisi, SEMUA panggilan API lewat proxy ini (bukan api.asmr-*).
+  /// Ini URL Worker milik user sendiri, bukan rahasia — boleh ikut
+  /// diekspor di backup (tidak seperti token akun).
+  String get proxyUrl => _prefs.getString('proxy_url') ?? '';
+  Future<void> setProxyUrl(String v) async {
+    await _prefs.setString('proxy_url', v);
+    notifyListeners();
+  }
+
+  Future<void> clearProxyUrl() async {
+    await _prefs.remove('proxy_url');
+    notifyListeners();
+  }
+
+  /// Host terakhir yang berhasil dipakai (fallback otomatis, v0.6.0).
+  /// Dipakai sebagai kandidat pertama saat startup berikutnya, supaya
+  /// tidak selalu mulai dari host yang sudah terbukti mati.
+  /// Hanya diisi saat mode Otomatis dan tanpa proxy.
+  String get workingHost => _prefs.getString('working_host') ?? '';
+  Future<void> setWorkingHost(String v) =>
+      _prefs.setString('working_host', v);
+
   // ---- Akun asmr.one (token sesi, BUKAN login guest) -------------------
   /// Token sesi akun user (ditempel dari localStorage asmr.one, key
   /// `token`). TIDAK PERNAH ikut diekspor di backup.
@@ -336,6 +360,8 @@ class AppStore extends ChangeNotifier {
         'settings': {
           'apiHost': apiHost,
           'apiHostAuto': apiHostAuto,
+          'proxyUrl': proxyUrl,
+          'workingHost': workingHost,
           'geminiKey': geminiKey,
           'translationMode': translationMode,
           'translateEnabled': translateEnabled,
@@ -428,6 +454,16 @@ class AppStore extends ChangeNotifier {
     final settings = decoded['settings'];
     if (settings is Map<String, dynamic>) {
       final s = settings;
+      if (s['proxyUrl'] is String) {
+        // Hanya pulihkan URL proxy yang valid (https, tanpa path).
+        final valid = AsmrApi.validateProxyUrl(s['proxyUrl'] as String);
+        if (valid != null) {
+          await _prefs.setString('proxy_url', valid);
+        }
+      }
+      if (s['workingHost'] is String) {
+        await _prefs.setString('working_host', s['workingHost'] as String);
+      }
       if (s['geminiKey'] is String) {
         await _prefs.setString('gemini_key', s['geminiKey'] as String);
       }

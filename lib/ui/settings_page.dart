@@ -41,8 +41,11 @@ class SettingsTab extends StatefulWidget {
 class _SettingsTabState extends State<SettingsTab> {
   late final TextEditingController _keyController;
   late final TextEditingController _tokenController;
+  late final TextEditingController _proxyController;
   bool _autoHost = true;
   String _host = '';
+  String _proxyUrl = '';
+  String? _proxyLatency;
   final Map<String, String> _hostLatency = {};
   bool _testingHosts = false;
   String _mode = 'auto';
@@ -66,6 +69,8 @@ class _SettingsTabState extends State<SettingsTab> {
     super.initState();
     _keyController = TextEditingController(text: deps.store.geminiKey);
     _tokenController = TextEditingController();
+    _proxyController = TextEditingController(text: deps.store.proxyUrl);
+    _proxyUrl = deps.store.proxyUrl;
     _autoHost = deps.store.apiHostAuto;
     _host = deps.store.apiHost;
     _mode = deps.store.translationMode;
@@ -81,6 +86,7 @@ class _SettingsTabState extends State<SettingsTab> {
   void dispose() {
     _keyController.dispose();
     _tokenController.dispose();
+    _proxyController.dispose();
     super.dispose();
   }
 
@@ -129,7 +135,26 @@ class _SettingsTabState extends State<SettingsTab> {
     setState(() {
       _testingHosts = true;
       _hostLatency.clear();
+      _proxyLatency = null;
     });
+    // Kalau proxy aktif, yang diuji cuma proxy itu (host langsung
+    // tidak dipakai sama sekali).
+    final proxy = deps.store.proxyUrl;
+    if (proxy.isNotEmpty) {
+      final api = AsmrApi(proxyUrl: proxy);
+      final sw = Stopwatch()..start();
+      try {
+        await api.getWorks(page: 1, pageSize: 1);
+        sw.stop();
+        if (mounted) {
+          setState(() => _proxyLatency = '${sw.elapsedMilliseconds} ms');
+        }
+      } catch (_) {
+        if (mounted) setState(() => _proxyLatency = 'gagal');
+      }
+      if (mounted) setState(() => _testingHosts = false);
+      return;
+    }
     for (final host in AsmrApi.defaultHosts) {
       final api = AsmrApi(baseUrl: host);
       final sw = Stopwatch()..start();
@@ -149,7 +174,69 @@ class _SettingsTabState extends State<SettingsTab> {
   String _hostLabel(String host) =>
       host.replaceFirst('https://api.', '').replaceFirst('https://', '');
 
+  /// Simpan proxy sendiri. URL harus https tanpa path/query.
+  /// Proxy meneruskan token login guest (JWT) — karena itu HANYA
+  /// pakai Worker yang kamu deploy sendiri (lihat proxy/README.md),
+  /// jangan tempel URL relay publik acak.
+  Future<void> _saveProxy() async {
+    final normalized = AsmrApi.validateProxyUrl(_proxyController.text);
+    if (normalized == null) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'URL proxy tidak valid. Harus https://... tanpa path/query, '
+            'contoh: https://suara-asmr-xxx.username.workers.dev',
+          ),
+        ),
+      );
+      return;
+    }
+    await deps.store.setProxyUrl(normalized);
+    deps.api.setProxyUrl(normalized);
+    if (!mounted) return;
+    setState(() {
+      _proxyUrl = normalized;
+      _proxyController.text = normalized;
+      _proxyLatency = null;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Proxy disimpan. Semua panggilan API kini lewat proxy itu — '
+          'coba "Uji koneksi" lalu buka Katalog.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _clearProxy() async {
+    await deps.store.clearProxyUrl();
+    deps.api.clearProxy();
+    if (!mounted) return;
+    setState(() {
+      _proxyUrl = '';
+      _proxyController.clear();
+      _proxyLatency = null;
+    });
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text('Proxy dihapus. Kembali ke host api.asmr-* otomatis.'),
+      ),
+    );
+  }
+
   Future<void> _selectHost(String? host) async {
+    // Pilih host langsung = proxy tidak lagi dipakai.
+    if (_proxyUrl.isNotEmpty) {
+      await deps.store.clearProxyUrl();
+      deps.api.clearProxy();
+      setState(() {
+        _proxyUrl = '';
+        _proxyController.clear();
+        _proxyLatency = null;
+      });
+    }
     if (host == null) {
       setState(() => _autoHost = true);
       await deps.store.setApiHostAuto(true);
@@ -493,9 +580,18 @@ class _SettingsTabState extends State<SettingsTab> {
             const SizedBox(height: 32),
             sectionTitle('Koneksi & host API'),
             const Text(
-              'Semua data diambil lewat API asmr.one. "Otomatis" akan '
-              'pindah sendiri kalau sebuah host mati.',
+              'Semua data diambil lewat API asmr.one. "Otomatis" mencoba '
+              'ke-4 host berurutan (host saat ini dulu, lalu yang lain) '
+              'kalau koneksi gagal / timeout / 403, dan mengingat host '
+              'yang berhasil untuk dibuka berikutnya.',
               style: TextStyle(color: WebColors.dim, fontSize: 13),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              _proxyUrl.isNotEmpty
+                  ? 'Jalur aktif: proxy $_proxyUrl'
+                  : 'Jalur aktif: ${deps.api.usingProxy ? deps.api.baseUrl : _hostLabel(deps.api.baseUrl)}',
+              style: bodyStyle(size: 13),
             ),
             const SizedBox(height: 12),
             Wrap(
@@ -507,6 +603,57 @@ class _SettingsTabState extends State<SettingsTab> {
                   _hostPill(h, _hostLabel(h), !_autoHost && _host == h),
               ],
             ),
+            const SizedBox(height: 16),
+            Text(
+              'Proxy sendiri (tanpa VPN)',
+              style: bodyStyle(size: 14, weight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Kalau semua host api.asmr-* diblokir dari jaringanmu, '
+              'satu-satunya jalan katalog tanpa VPN adalah lewat server '
+              'perantara di luar Indonesia. Deploy Cloudflare Worker di '
+              'folder proxy/ repo ini (akun Cloudflare gratis, ±5 menit, '
+              'lihat proxy/README.md), lalu tempel URL Worker-nya di '
+              'bawah. Proxy itu meneruskan token login guest (JWT) — '
+              'karena itu HANYA pakai Worker yang kamu deploy sendiri, '
+              'jangan tempel URL relay publik acak.',
+              style: TextStyle(color: WebColors.dim, fontSize: 13),
+            ),
+            const SizedBox(height: 8),
+            TextField(
+              controller: _proxyController,
+              style: bodyStyle(size: 14),
+              decoration: const InputDecoration(
+                hintText:
+                    'https://nama-worker.username.workers.dev',
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                pinkButton('Simpan proxy', _saveProxy),
+                const SizedBox(width: 8),
+                if (_proxyUrl.isNotEmpty)
+                  surfaceButton('Hapus proxy', _clearProxy),
+              ],
+            ),
+            if (_proxyLatency != null) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Proxy · $_proxyLatency',
+                style: bodyStyle(size: 13),
+              ),
+            ],
+            if (_proxyUrl.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              const Text(
+                'Proxy aktif — pilihan host di atas tidak dipakai '
+                'selama proxy tersimpan. Pilih salah satu host untuk '
+                'kembali ke jalur langsung.',
+                style: TextStyle(color: WebColors.dim, fontSize: 12),
+              ),
+            ],
             const SizedBox(height: 12),
             surfaceButton(
               _testingHosts ? 'Menguji…' : 'Uji koneksi',
@@ -641,7 +788,7 @@ class _SettingsTabState extends State<SettingsTab> {
             const SizedBox(height: 32),
             const Text(
               'Tentang\n'
-              'Suara ASMR v0.5.0 — proyek pribadi, bukan aplikasi resmi '
+              'Suara ASMR v0.6.0 — proyek pribadi, bukan aplikasi resmi '
               'asmr.one. Jangan dipublikasikan ke Play Store '
               '(konten dewasa R18). Dukung kreator aslinya dengan membeli '
               'karya di DLsite kalau memungkinkan.',

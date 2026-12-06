@@ -3,6 +3,64 @@
 Pemutar ASMR online pribadi (Flutter) untuk asmr.one (Kikoeru), dengan
 subtitle terjemahan Jepang → Indonesia.
 
+## Fitur v0.6.0 (baru di v0.6.0, dari v0.5.0) — katalog tanpa VPN
+
+> Fiz menyetujui ("Boleh", 2026-12-07): APK harus bisa memuat katalog
+> dari nol **tanpa VPN**, bukan cuma dari cache. Sebelum v0.6.0,
+> tanpa VPN katalog selalu gagal ("Gagal memuat katalog") karena
+> semua host api.asmr-* diblokir dari IP Indonesia — dan `_withFallback`
+> lama hanya mencoba host pertama lalu langsung menyerah.
+
+- **(a) Fallback host otomatis** — `getWorks` / `search` / detail /
+  track kini mencoba **ke-4 host** berurutan (host saat ini dulu, lalu
+  `api.asmr.one`, `api.asmr-100.com`, `api.asmr-300.com`) kalau gagalnya
+  connection error / timeout / 403 / 429 / 5xx. 404 tidak memicu pindah
+  host. Host yang berhasil diingat (`working_host` di AppStore) dan
+  dipakai sebagai kandidat pertama di startup berikutnya. Batas waktu
+  per host tetap connect 8 dtk / receive 20 dtk, jadi worst case
+  katalog ≈ 4 × 8 dtk untuk host yang tidak terjangkau. 401 tetap
+  ditangani dengan login guest ulang sekali di host yang sama.
+- **(b) Proxy Cloudflare Worker sendiri** — folder `proxy/` di repo ini
+  berisi `worker.js` (+ `wrangler.toml` + `proxy/README.md`): Worker
+  minimal yang meneruskan hanya path `/api/*` yang dipakai aplikasi ke
+  `api.asmr-200.com` (fallback ke host lain kalau 403/429/5xx/error),
+  meneruskan header `Authorization` (token guest JWT), `Accept-Language`
+  zh-CN, `Origin`/`Referer` asmr.one, dan `Range` (streaming 206
+  diteruskan apa adanya supaya seek jalan), plus CORS. Worker **tidak
+  mencatat token atau isi request apa pun** dan tidak menyimpan secret.
+  Deploy: satu klik lewat
+  https://deploy.workers.cloudflare.com/?url=https://github.com/Hafiz543/asmr-player/tree/main/proxy
+  (akun Cloudflare gratis, ±5 menit) atau `wrangler deploy` manual.
+  Lalu di APK: Setelan → Koneksi & host API → **Proxy sendiri (tanpa
+  VPN)** → tempel URL Worker → Simpan proxy. Semua panggilan API
+  (katalog, search, detail, track, cover, subtitle, stream, download,
+  login guest) lalu lewat Worker itu. **Hanya pakai Worker yang kamu
+  deploy sendiri — jangan tempel URL relay publik acak** (tokenmu akan
+  lewat server orang tak dikenal; audit keamanan sebelumnya menghapus
+  corsproxy.link karena alasan yang sama). Tombol **Hapus proxy**
+  (atau pilih salah satu host) mengembalikan jalur langsung.
+  **Uji koneksi** ikut menguji proxy kalau proxy sedang aktif
+  (menampilkan latensi atau "gagal").
+- **(c) Jujur soal batasnya** — sampai Worker di-deploy, katalog dari
+  nol tanpa VPN **tetap akan gagal** kalau ke-4 host diblokir dari IP
+  Indonesia: APK tidak bisa memaksa server yang memblokir IP Indonesia
+  untuk menerima koneksi langsung dari IP Indonesia. Worker di atas
+  adalah jalan keluarnya, karena request-nya datang dari server
+  Cloudflare, bukan dari IP Indonesia. Yang tampil tanpa Worker tetap
+  katalog yang pernah ke-cache + kartu error jujur + tombol "Coba lagi".
+- **(d) Cache offline tetap jalan seperti sebelumnya** — katalog
+  terakhir tersimpan tetap tampil tanpa internet/VPN, Favorit /
+  Riwayat / Unduhan / Pengaturan tetap bisa dibuka, file unduhan tetap
+  bisa diputar offline. Startup offline-first v0.5 tidak diubah.
+- Detail/tracks tidak lagi menunggu login guest dulu (seperti katalog
+  sejak v0.3.0): request dicoba tanpa token, 401 baru memicu login +
+  ulang — jadi detail ikut kena fallback ke-4 host.
+- URL proxy ikut diekspor/dipulihkan di backup JSON `suara-asmr` v1
+  (bukan rahasia — itu URL Worker milik user sendiri); token akun
+  tetap TIDAK ikut diekspor.
+
+## Fitur v0.5.0 (baru di v0.5.0, dari v0.4.0)
+
 > **Proyek pribadi saja.** Bukan aplikasi resmi asmr.one — UI/UX-nya
 > hanya terinspirasi gaya pemutar musik modern (mini player, full
 > player, lirik live sinkron). Dibangun dari nol, bukan fork.
@@ -368,7 +426,12 @@ gagal di Gradle daemon (loopback), jadi build utama lewat GitHub Actions.
   "Sudah versi terbaru" untuk 0.3.0+3; tombol buka GitHub harus jalan
   kalau ada update).
 - Background playback + notifikasi, unduh offline, sleep timer.
-- Perilaku saat host API mati / Cloudflare 403 (fallback host).
+- **Tanpa VPN v0.6.0 (penting):** (1) tanpa Worker: katalog dari nol
+  tanpa VPN — apakah ada host yang lolos fallback ke-4 host, atau
+  tetap kartu error; (2) dengan Worker: deploy dari `proxy/`, tempel
+  URL di Setelan → Proxy, Uji koneksi, lalu katalog/search/detail/
+  streaming/unduhan tanpa VPN; (3) mode pesawat setelah katalog
+  pernah dimuat — cache tetap tampil.
 
 ## Struktur kode
 
@@ -386,6 +449,9 @@ lib/
   services/download_service.dart # unduh via mediaDownloadUrl
   services/update_checker.dart   # Cek Pembaruan via version.json/Releases
 version.json                # indeks versi untuk Cek Pembaruan
+proxy/worker.js             # Cloudflare Worker (proxy tanpa VPN)
+proxy/README.md             # cara deploy Worker + pakai di APK
+proxy/wrangler.toml         # konfigurasi deploy manual (wrangler)
   ui/home_page.dart         # beranda + grid + cari + mini player
   ui/detail_page.dart       # detail karya + daftar track + unduh
   ui/player_page.dart       # mini player + full player + subtitle

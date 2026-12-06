@@ -19,9 +19,20 @@ import '../models/work.dart';
 ///   (/api/works, /api/search) TIDAK menunggu login — endpoint itu
 ///   mengembalikan JSON tanpa token (terverifikasi live). Login hanya
 ///   dipakai saat 401 atau untuk detail/track/media yang butuh token.
+/// - Tanpa VPN (v0.6.0): `_withFallback` mencoba KE-4 host berurutan
+///   kalau gagalnya connection error / timeout / 403 — sebelumnya
+///   hanya host pertama yang dicoba lalu langsung menyerah. Host yang
+///   berhasil diingat lewat [onWorkingHost] supaya startup berikutnya
+///   langsung mulai dari situ. Kalau semua host diblokir dari IP
+///   Indonesia, satu-satunya jalan adalah proxy sendiri: [proxyUrl]
+///   (Cloudflare Worker di `proxy/` repo ini, dideploy user sendiri).
+///   Proxy MENERUSKAN token Authorization (guest JWT) — karena itu
+///   JANGAN pernah pakai relay publik acak; hanya Worker milik sendiri.
 class AsmrApi {
-  AsmrApi({String? baseUrl, Dio? dio})
-      : _baseUrl = (baseUrl ?? defaultHosts.first).replaceAll(RegExp(r'/$'), ''),
+  AsmrApi({String? baseUrl, String? proxyUrl, Dio? dio, this.onWorkingHost})
+      : _isProxy = _normalizeProxyUrl(proxyUrl) != null,
+        _baseUrl = _normalizeProxyUrl(proxyUrl) ??
+            (baseUrl ?? defaultHosts.first).replaceAll(RegExp(r'/$'), ''),
         _dio = dio ??
             Dio(BaseOptions(
               // Pendek supaya startup tidak nyangkut: login/katalog yang
@@ -39,6 +50,10 @@ class AsmrApi {
               },
             ));
 
+  /// Dipanggil (sekali per request sukses) dengan host yang berhasil
+  /// dipakai, supaya AppStore bisa mengingatnya untuk startup berikut.
+  final void Function(String host)? onWorkingHost;
+
   static const List<String> defaultHosts = [
     'https://api.asmr-200.com',
     'https://api.asmr.one',
@@ -52,13 +67,98 @@ class AsmrApi {
   final Dio _dio;
   String? _token;
 
+  /// true kalau semua panggilan lewat proxy sendiri (bukan api.asmr-*).
+  /// Dalam mode proxy TIDAK ada fallback antar host — Worker-nya
+  /// sendiri yang mencoba host upstream berurutan.
+  bool _isProxy;
+
   String get baseUrl => _baseUrl;
   String? get token => _token;
   bool get hasToken => _token != null && _token!.isNotEmpty;
 
+  /// true kalau semua panggilan API lewat proxy sendiri.
+  bool get usingProxy => _isProxy;
+
+  /// URL proxy yang dipakai, atau null kalau tidak pakai proxy.
+  String? get proxyUrl => _isProxy ? _baseUrl : null;
+
   void setBaseUrl(String url) {
     _baseUrl = url.replaceAll(RegExp(r'/$'), '');
+    _isProxy = false;
     _token = null;
+  }
+
+  /// Validasi + normalisasi URL proxy. Mengembalikan URL bersih
+  /// (tanpa trailing slash) kalau valid, null kalau tidak.
+  /// Aturan: harus https, punya host, tanpa userinfo, tanpa query /
+  /// fragment, dan path-nya harus root ('/' saja) — Worker di
+  /// `proxy/` repo ini melayani dari root, dan path lain akan membuat
+  /// semua panggilan `/api/...` salah alamat.
+  static String? validateProxyUrl(String input) =>
+      _normalizeProxyUrl(input);
+
+  static String? _normalizeProxyUrl(String? input) {
+    if (input == null) return null;
+    final trimmed = input.trim();
+    if (trimmed.isEmpty) return null;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return null;
+    if (uri.scheme != 'https') return null;
+    if (uri.host.isEmpty) return null;
+    if (uri.userInfo.isNotEmpty) return null;
+    if (uri.hasQuery || uri.hasFragment) return null;
+    if (uri.path.isNotEmpty && uri.path != '/') return null;
+    return 'https://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
+  }
+
+  /// Aktifkan proxy sendiri. [url] harus lolos [validateProxyUrl];
+  /// kalau tidak, lempar [ArgumentError]. Mengganti host membuat
+  /// token lama tidak berlaku, jadi token dihapus.
+  void setProxyUrl(String url) {
+    final normalized = validateProxyUrl(url);
+    if (normalized == null) {
+      throw ArgumentError(
+        'URL proxy tidak valid. Harus https://... tanpa path/query, '
+        'contoh: https://suara-asmr-xxx.username.workers.dev',
+      );
+    }
+    _baseUrl = normalized;
+    _isProxy = true;
+    _token = null;
+  }
+
+  /// Matikan proxy, kembali ke host api.asmr-* pertama.
+  void clearProxy() {
+    _baseUrl = defaultHosts.first;
+    _isProxy = false;
+    _token = null;
+  }
+
+  /// Urutan host yang dicoba per request: host saat ini dulu, lalu
+  /// host default lain. Mode proxy: hanya proxy itu sendiri.
+  List<String> get _candidateHosts => _isProxy
+      ? [_baseUrl]
+      : [_baseUrl, ...defaultHosts.where((h) => h != _baseUrl)];
+
+  void _notifyWorkingHost(String host) => onWorkingHost?.call(host);
+
+  /// Error yang layak dicoba ke host lain: tidak bisa konek, timeout,
+  /// atau server menolak (403/429/5xx — bisa jadi blokir per-host).
+  /// 404 / 400 / 401 bukan alasan pindah host (401 ditangani terpisah
+  /// dengan login ulang).
+  static bool _isRetryable(DioException e) {
+    switch (e.type) {
+      case DioExceptionType.connectionError:
+      case DioExceptionType.connectionTimeout:
+      case DioExceptionType.receiveTimeout:
+      case DioExceptionType.sendTimeout:
+        return true;
+      case DioExceptionType.badResponse:
+        final code = e.response?.statusCode;
+        return code == 403 || code == 429 || (code != null && code >= 500);
+      default:
+        return false;
+    }
   }
 
   void setToken(String token) => _token = token;
@@ -121,18 +221,56 @@ class AsmrApi {
 
   String coverUrl(String hashOrId) => '$_baseUrl/api/cover/$hashOrId';
 
+  /// Jalankan [run], dengan fallback antar host (v0.6.0).
+  ///
+  /// - Coba host saat ini dulu, lalu host default lain berurutan kalau
+  ///   gagalnya error yang layak dicoba ulang ([_isRetryable]:
+  ///   connection error / timeout / 403 / 429 / 5xx). Batas waktu
+  ///   per host: connect 8 dtk, receive 20 dtk — host yang tidak
+  ///   terjangkau (tanpa VPN) biasanya gagal cepat di connect.
+  /// - Host yang berhasil dipakai dipertahankan sebagai [_baseUrl] dan
+  ///   dilaporkan lewat [onWorkingHost] supaya startup berikutnya
+  ///   langsung mulai dari situ.
+  /// - 401 -> login guest ulang sekali lalu coba lagi di host yang
+  ///   sama (bukan pindah host: 401 soal token, bukan soal host).
+  /// - Mode proxy: hanya ada satu kandidat (proxy itu sendiri);
+  ///   fallback upstream ditangani Worker, bukan di sini.
   Future<T> _withFallback<T>(Future<T> Function() run) async {
-    try {
-      return await run();
-    } on DioException catch (e) {
-      // 401 -> coba login ulang sekali (maks 2 host), lalu lempar apa adanya.
-      if (e.response?.statusCode == 401 && hasToken) {
-        _token = null;
-        await loginGuest(maxHosts: 2);
-        return await run();
+    final hosts = _candidateHosts;
+    DioException? lastError;
+    for (var i = 0; i < hosts.length; i++) {
+      final host = hosts[i];
+      _baseUrl = host;
+      try {
+        final result = await run();
+        _notifyWorkingHost(_baseUrl);
+        return result;
+      } on DioException catch (e) {
+        lastError = e;
+        if (e.response?.statusCode == 401) {
+          // Satu kali login ulang, lalu coba lagi di host yang sama.
+          _token = null;
+          try {
+            await loginGuest(maxHosts: 2);
+          } catch (_) {}
+          try {
+            final result = await run();
+            _notifyWorkingHost(_baseUrl);
+            return result;
+          } on DioException catch (e2) {
+            lastError = e2;
+          }
+        }
+        if (i == hosts.length - 1 || !_isRetryable(lastError)) {
+          _baseUrl = hosts.first;
+          throw lastError;
+        }
+        // Lanjut ke host berikutnya.
       }
-      rethrow;
     }
+    _baseUrl = hosts.first;
+    throw lastError ??
+        DioException(requestOptions: RequestOptions(path: ''));
   }
 
   /// Login guest. Mengembalikan JWT.
@@ -250,9 +388,12 @@ class AsmrApi {
   }
 
   /// Detail work. Coba /api/work/:id dulu, fallback /api/workinfo/:id.
+  /// Seperti katalog (v0.3.0): TIDAK menunggu login dulu — request
+  /// dicoba tanpa token, dan kalau server menjawab 401, _withFallback
+  /// yang login guest lalu mengulang. Jadi detail ikut kena fallback
+  /// ke-4 host, bukan tertahan login di host pertama.
   Future<Work> getWork(int id) async {
     return _withFallback(() async {
-      await ensureLoggedIn();
       try {
         final res = await _dio.get(
           '$_baseUrl/api/work/$id',
@@ -273,9 +414,10 @@ class AsmrApi {
   }
 
   /// Pohon file/track sebuah work.
+  /// Sama seperti getWork: coba tanpa token dulu, 401 ditangani
+  /// _withFallback dengan login guest + ulang.
   Future<List<TrackNode>> getTracks(int id) async {
     return _withFallback(() async {
-      await ensureLoggedIn();
       final res = await _dio.get(
         '$_baseUrl/api/tracks/$id',
         options: Options(headers: _authHeaders),

@@ -70,8 +70,30 @@ Future<void> main() async {
     runApp(const StartupErrorApp());
     return;
   }
+  // `store` terpromosi non-null setelah cek null di atas, tapi
+  // promosi itu tidak berlaku di dalam closure — salin ke final
+  // non-nullable supaya onWorkingHost bisa memakainya.
+  final AppStore loadedStore = store;
+  // Urutan base URL (v0.6.0): proxy sendiri dulu (kalau diisi di
+  // Pengaturan) — lalu host manual (kalau mode bukan Otomatis) — lalu
+  // host terakhir yang terbukti berhasil (workingHost, mode Otomatis)
+  // — terakhir default api.asmr-200.com.
+  final proxy = loadedStore.proxyUrl;
   final api = AsmrApi(
-    baseUrl: store.apiHostAuto ? null : store.apiHost,
+    baseUrl: proxy.isNotEmpty
+        ? null
+        : (loadedStore.apiHostAuto
+            ? (loadedStore.workingHost.isNotEmpty
+                ? loadedStore.workingHost
+                : null)
+            : loadedStore.apiHost),
+    proxyUrl: proxy.isNotEmpty ? proxy : null,
+    onWorkingHost: (host) {
+      // Ingat host yang berhasil — hanya mode Otomatis tanpa proxy.
+      if (proxy.isEmpty && loadedStore.apiHostAuto) {
+        unawaited(loadedStore.setWorkingHost(host));
+      }
+    },
   );
   // Token akun yang pernah dihubungkan dipakai lagi (bukan login guest).
   if (store.accountToken.isNotEmpty) {
