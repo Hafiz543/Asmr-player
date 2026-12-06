@@ -1,0 +1,7 @@
+{
+    "apk_artifact_name": "asmr-player-release-apk",
+    "build": 2,
+    "changelog": "Terjemahan offline ML Kit (tanpa kunci API) dan Cek Pembaruan di Pengaturan.",
+    "repo": "Hafiz543/asmr-player",
+    "version": "0.2.0"
+}

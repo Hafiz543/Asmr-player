@@ -28,6 +28,20 @@ class AppStore {
   Future<void> setTranslateEnabled(bool v) =>
       _prefs.setBool('translate_enabled', v);
 
+  /// Mode terjemahan: 'auto' (Gemini kalau ada kunci, kalau tidak
+  /// Offline), 'offline' (ML Kit di HP), 'gemini' (Gemini saja).
+  String get translationMode =>
+      _prefs.getString('translation_mode') ?? 'auto';
+  Future<void> setTranslationMode(String v) =>
+      _prefs.setString('translation_mode', v);
+
+  /// Apakah model offline pernah berhasil diunduh (dicatat setelah unduh
+  /// sukses; sumber kebenaran tetap ML Kit isModelDownloaded).
+  bool get offlineModelsDownloaded =>
+      _prefs.getBool('offline_models_downloaded') ?? false;
+  Future<void> setOfflineModelsDownloaded(bool v) =>
+      _prefs.setBool('offline_models_downloaded', v);
+
   bool get onlySubtitle => _prefs.getBool('only_subtitle') ?? false;
   Future<void> setOnlySubtitle(bool v) => _prefs.setBool('only_subtitle', v);
 

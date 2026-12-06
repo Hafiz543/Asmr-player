@@ -4,6 +4,7 @@ import 'package:just_audio/just_audio.dart';
 
 import '../app_deps.dart';
 import '../models/work.dart';
+import '../subtitle/offline_translator.dart';
 import '../subtitle/subtitle.dart';
 
 /// Mini player di bawah (dipakai Beranda + Detail).
@@ -97,6 +98,7 @@ class _PlayerPageState extends State<PlayerPage> {
   String _subtitleName = '';
   int _loadedForIndex = -1;
   bool _translating = false;
+  bool _offlineModelsMissing = false;
   double _speed = 1.0;
 
   AppDeps get deps => widget.deps;
@@ -128,6 +130,7 @@ class _PlayerPageState extends State<PlayerPage> {
       _subtitleError = null;
       _lines = [];
       _translated = [];
+      _offlineModelsMissing = false;
     });
     try {
       // 1) Cari node subtitle di pohon track karya ini.
@@ -176,10 +179,29 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
+  /// Terjemahkan baris subtitle sesuai mode di Pengaturan.
+  /// - Gemini: butuh kunci API (perilaku lama, tidak berubah).
+  /// - Offline (ML Kit): tanpa kunci, tanpa internet — tapi model harus
+  ///   sudah diunduh; kalau belum, tampilkan petunjuk, jangan crash,
+  ///   subtitle tetap Jepang apa adanya.
+  /// - Otomatis: Gemini kalau ada kunci, kalau tidak ada kunci Offline.
+  /// Cache terjemahan dipakai ulang; entri Offline dipisah dengan
+  /// awalan 'offline|' supaya tidak tercampur hasil Gemini.
   Future<void> _translateLines(List<SubtitleLine> lines) async {
     if (!deps.store.translateEnabled) return;
+    final mode = parseTranslationMode(deps.store.translationMode);
     final key = deps.store.geminiKey;
-    if (key.trim().isEmpty) return;
+    final useOffline = useOfflineTranslator(
+      mode: mode,
+      hasGeminiKey: key.trim().isNotEmpty,
+    );
+    if (!useOffline && key.trim().isEmpty) return;
+    if (useOffline && !await deps.offlineTranslator.checkModels()) {
+      if (mounted) {
+        setState(() => _offlineModelsMissing = true);
+      }
+      return;
+    }
     setState(() => _translating = true);
     final cache = deps.store.translationCache;
     var changed = false;
@@ -190,7 +212,7 @@ class _PlayerPageState extends State<PlayerPage> {
       final toTranslate = <int>[];
       final texts = <String>[];
       for (var i = 0; i < batch.length; i++) {
-        final ctx = _contextFor(lines, start + i);
+        final ctx = _cacheContext(lines, start + i, useOffline);
         final cached = cache.get(batch[i].text, ctx);
         if (cached != null) {
           _translated[start + i] = cached;
@@ -200,21 +222,33 @@ class _PlayerPageState extends State<PlayerPage> {
         }
       }
       if (texts.isNotEmpty) {
-        final before = start > 0
-            ? lines.sublist((start - 3).clamp(0, start), start).map((e) => e.text).toList()
-            : <String>[];
-        final after = end < lines.length
-            ? lines.sublist(end, (end + 3).clamp(0, lines.length)).map((e) => e.text).toList()
-            : <String>[];
-        final result = await deps.translator.translateBatch(
-          texts,
-          key,
-          contextBefore: before,
-          contextAfter: after,
-        );
+        final List<String> result;
+        if (useOffline) {
+          result = await deps.offlineTranslator.translateBatch(texts) ??
+              texts;
+        } else {
+          final before = start > 0
+              ? lines
+                  .sublist((start - 3).clamp(0, start), start)
+                  .map((e) => e.text)
+                  .toList()
+              : <String>[];
+          final after = end < lines.length
+              ? lines
+                  .sublist(end, (end + 3).clamp(0, lines.length))
+                  .map((e) => e.text)
+                  .toList()
+              : <String>[];
+          result = await deps.translator.translateBatch(
+            texts,
+            key,
+            contextBefore: before,
+            contextAfter: after,
+          );
+        }
         for (var i = 0; i < toTranslate.length; i++) {
           final idx = toTranslate[i];
-          final ctx = _contextFor(lines, idx);
+          final ctx = _cacheContext(lines, idx, useOffline);
           _translated[idx] = result[i];
           cache.put(lines[idx].text, ctx, result[i]);
           changed = true;
@@ -224,6 +258,11 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     if (changed) await deps.store.saveTranslationCache(cache);
     if (mounted) setState(() => _translating = false);
+  }
+
+  String _cacheContext(List<SubtitleLine> lines, int idx, bool offline) {
+    final ctx = _contextFor(lines, idx);
+    return offline ? 'offline|$ctx' : ctx;
   }
 
   String _contextFor(List<SubtitleLine> lines, int idx) {
@@ -461,9 +500,15 @@ class _PlayerPageState extends State<PlayerPage> {
           title,
           const SizedBox(height: 8),
           Text(_subtitleError!),
-          if (deps.store.geminiKey.trim().isEmpty)
+          if (_offlineModelsMissing)
             const Text(
-              'Tips: isi kunci Gemini di Pengaturan untuk mengaktifkan terjemahan.',
+              'Model terjemahan offline belum diunduh. Buka Pengaturan → '
+              'Terjemahan offline → Unduh model.',
+            )
+          else if (deps.store.geminiKey.trim().isEmpty)
+            const Text(
+              'Tips: isi kunci Gemini di Pengaturan untuk mengaktifkan terjemahan, '
+              'atau pilih mode Offline dan unduh modelnya.',
             ),
         ],
       );
@@ -480,6 +525,14 @@ class _PlayerPageState extends State<PlayerPage> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         title,
+        if (_offlineModelsMissing)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text(
+              'Model terjemahan offline belum diunduh — buka Pengaturan → '
+              'Terjemahan offline → Unduh model. Subtitle tampil Jepang dulu.',
+            ),
+          ),
         if (currentLine != null) ...[
           const SizedBox(height: 12),
           Container(

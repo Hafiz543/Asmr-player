@@ -10,6 +10,15 @@ subtitle terjemahan Jepang → Indonesia.
 > Simpan repo ini sebagai **private** dan bagikan APK hanya via sideload.
 > Dukung kreator aslinya dengan membeli karya di DLsite kalau memungkinkan.
 
+## Fitur v0.2.0 (baru di v0.2.0, dari v0.1.0)
+
+- **Terjemahan offline (ML Kit)** — lihat di bawah (mode Offline).
+- **Cek Pembaruan** (Pengaturan → "Pembaruan aplikasi"): tombol
+  "Cek Pembaruan" mengecek versi terbaru dari GitHub, menampilkan
+  versi saat ini (`0.2.0+2`), changelog, dan tombol "Buka halaman
+  unduhan" kalau ada update. Lihat bagian "Cek Pembaruan" di bawah.
+- Semua fitur v0.1.0 tetap ada (di bawah).
+
 ## Fitur v0.1.0
 
 - **Beranda**: grid cover, infinite scroll, urutan Terbaru / Rilis /
@@ -24,16 +33,30 @@ subtitle terjemahan Jepang → Indonesia.
 - **Subtitle**: tampil live sinkron dengan audio, ketuk baris untuk loncat,
   parser `.lrc` / `.srt` / `.vtt` / `.ass` (hanya teks + timestamp),
   ukuran font dan geser waktu bisa diatur.
-- **Terjemahan**: Jepang → Bahasa Indonesia lewat Gemini API
-  (kunci milik user, gratis). Batch 20 baris + 3 baris konteks,
-  prefetch, cache lokal per teks+konteks supaya tidak translate ulang.
-  Tanpa kunci, subtitle tampil apa adanya.
+- **Terjemahan**: Jepang → Bahasa Indonesia, tiga mode (Pengaturan →
+  "Mode terjemahan"):
+  - **Otomatis** (default): Gemini kalau ada kunci, kalau tidak ada
+    kunci pakai Offline.
+  - **Offline (ML Kit)**: terjemahan on-device di HP, tanpa kunci API
+    dan tanpa internet saat menerjemahkan. Model Jepang + Indonesia
+    diunduh sekali dari server Google (Pengaturan → "Unduh model
+    offline", puluhan MB per bahasa, memakai data seluler kalau tidak
+    ada Wi-Fi; butuh internet/VPN saat mengunduh).
+  - **Gemini**: lewat Gemini API (kunci milik user, gratis).
+    Batch 20 baris + 3 baris konteks, prefetch, cache lokal per
+    teks+konteks supaya tidak translate ulang.
+  - Jujur soal kualitas: Offline lebih literal dan kurang natural
+    dibanding Gemini, karena ML Kit menerjemahkan per baris tanpa
+    konteks baris tetangga. Kalau model belum diunduh, subtitle tampil
+    Jepang dulu + ada petunjuk unduh model, tidak crash.
 - **Unduhan / cache**: unduh track/karya lewat URL media asmr.one
   (pakai token guest yang sama dengan streaming — tidak perlu buka
   halaman download web), putar offline dari tab Unduhan.
 - **Perpustakaan**: Favorit, Riwayat (lokal), Unduhan.
 - **Pengaturan**: pilih host API, uji koneksi + login guest, kunci Gemini,
-  on/off terjemahan, ukuran font subtitle, tema gelap/terang, hapus cache.
+  mode terjemahan (Otomatis / Offline / Gemini), unduh model offline,
+  on/off terjemahan, ukuran font subtitle, tema gelap/terang, hapus cache,
+  **Cek Pembaruan** (lihat di atas).
 
 ## Cara kerja login (asmr.one / Kikoeru)
 
@@ -56,12 +79,68 @@ subtitle terjemahan Jepang → Indonesia.
   `GET /api/media/download/:hash?token=`,
   `GET /api/media/check-lrc/:fileHash?token=`.
 
+## Cek Pembaruan (v0.2.0)
+
+Aplikasi mengecek versi terbaru dari GitHub saat user menekan
+**Pengaturan → "Cek Pembaruan"** (tidak jalan otomatis saat startup —
+cek ini tidak memblokir katalog). Urutan sumber:
+
+1. **`version.json`** — file indeks versi di root repo
+   (`raw.githubusercontent.com/Hafiz543/asmr-player/main/version.json`),
+   berisi `version`, `build`, `changelog`, `apk_artifact_name`, `repo`.
+   Ini cara yang diminta Fiz ("kayak index html"). Setiap rilis baru,
+   perbarui file ini (versi + build + changelog) **sebelum** push —
+   nilainya harus sama dengan `version:` di `pubspec.yaml` dan
+   konstanta `kAppVersion` / `kAppBuildNumber` di
+   `lib/services/update_checker.dart`.
+2. **GitHub Releases API** (`/releases/latest`) sebagai fallback —
+   parse `tag_name` (mis. `v0.2.0`) dan `html_url`.
+
+Perbandingan versi numerik (0.10.0 > 0.9.9), build ikut dibandingkan
+kalau versinya sama. Timeout 10 detik per sumber. Hasilnya tiga macam:
+sudah terbaru / ada update (dengan changelog + tombol "Buka halaman
+unduhan") / tidak bisa dicek (dengan alasan jujur, tanpa mengklaim
+ada update).
+
+**Batasan jujur — repo private:** raw GitHub dan Releases API tanpa
+login mengembalikan 404 untuk repo private. Karena itu aplikasi
+**tidak menyematkan token GitHub apa pun** di APK, dan unduhan otomatis
+di dalam aplikasi **tidak bisa**. Kalau kedua sumber 404, aplikasi
+bilang apa adanya ("repo private, buka GitHub manual") dan tombol
+"Buka halaman unduhan" / "Buka tab Actions (artifact APK)" membuka
+browser — di sana Fiz sudah login GitHub, jadi dia mengunduh artifact
+`asmr-player-release-apk` dari tab Actions seperti biasa.
+
 ## Kunci Gemini (untuk terjemahan)
 
 1. Buka Google AI Studio, buat kunci API gratis.
 2. Di aplikasi: Pengaturan → "Kunci API Gemini" → tempel kunci.
 3. Kunci hanya tersimpan di HP (SharedPreferences), tidak dikirim ke
    mana pun selain `generativelanguage.googleapis.com`.
+
+## Terjemahan offline (ML Kit, tanpa kunci API)
+
+1. Di aplikasi: Pengaturan → "Mode terjemahan" → pilih **Offline**
+   (atau **Otomatis** tanpa kunci Gemini — otomatis pakai Offline).
+2. Ketuk **"Unduh model offline (Jepang + Indonesia)"** dan tunggu
+   sampai status berubah jadi "Model siap". Unduhan butuh internet —
+   pakai VPN kalau gagal (model diunduh dari server Google, bukan dari
+   asmr.one). Ukuran puluhan MB per bahasa; unduhan memakai data
+   seluler kalau tidak ada Wi-Fi.
+3. Putar karya ber-subtitle seperti biasa — terjemahan jalan di HP,
+   tanpa internet dan tanpa kunci API.
+4. Kalau model belum diunduh, subtitle tampil Jepang dulu dan ada
+   petunjuk unduh model di halaman player.
+5. Kualitas: hasil Offline lebih literal / kaku dibanding Gemini
+   (ML Kit menerjemahkan per baris tanpa konteks). Terjemahan Offline
+   juga masuk cache lokal yang sama, tapi dipisah dengan awalan
+   `offline|` supaya tidak tercampur hasil Gemini.
+
+Paket yang dipakai: `google_mlkit_translation` 1.0.3 (ML Kit
+On-Device Translation, Android/iOS saja; bukan paket
+`google_mlkit_translate` — nama itu tidak ada di pub.dev).
+Butuh Flutter >=3.44, Android compileSdk 36 / AGP 9.1 — sudah
+dipenuhi proyek ini (Flutter 3.47.9, AGP 9.1.0).
 
 ## Build
 
@@ -93,6 +172,10 @@ gagal di Gradle daemon (loopback), jadi build utama lewat GitHub Actions.
 
 - Streaming dari jaringan Indonesia (blokir region / kecepatan guest).
 - Sinkron subtitle di HP fisik, terjemahan dengan kunci Gemini asli.
+- Unduh model ML Kit + terjemahan offline di HP fisik (ukuran model,
+  kecepatan unduh lewat VPN/data seluler, kualitas hasil offline).
+- Cek Pembaruan di HP fisik (repo private → kemungkinan besar hasil
+  "tidak bisa dicek", lalu tombol buka GitHub harus jalan).
 - Background playback + notifikasi, unduh offline, sleep timer.
 - Perilaku saat host API mati / Cloudflare 403 (fallback host).
 
@@ -107,8 +190,11 @@ lib/
   player/player_service.dart# just_audio + antrean + sleep timer
   subtitle/subtitle.dart    # parser LRC/SRT/VTT/ASS
   subtitle/translator.dart  # Gemini JP->ID + cache terjemahan
+  subtitle/offline_translator.dart # ML Kit offline JP->ID + mode
   services/app_store.dart   # pengaturan/favorit/riwayat (lokal)
   services/download_service.dart # unduh via mediaDownloadUrl
+  services/update_checker.dart   # Cek Pembaruan via version.json/Releases
+version.json                # indeks versi untuk Cek Pembaruan
   ui/home_page.dart         # beranda + grid + cari + mini player
   ui/detail_page.dart       # detail karya + daftar track + unduh
   ui/player_page.dart       # mini player + full player + subtitle

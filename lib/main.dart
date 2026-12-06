@@ -8,6 +8,7 @@ import 'app_deps.dart';
 import 'player/player_service.dart';
 import 'services/app_store.dart';
 import 'services/download_service.dart';
+import 'subtitle/offline_translator.dart';
 import 'subtitle/translator.dart';
 import 'ui/home_page.dart';
 
@@ -27,6 +28,7 @@ Future<void> main() async {
     player: player,
     downloads: DownloadService(api),
     translator: GeminiTranslator(),
+    offlineTranslator: OfflineTranslator(),
   );
   // Login guest di awal (di latar belakang, jangan blokir UI).
   // Kalau gagal (mis. blokir region / jaringan), halaman utama tetap
