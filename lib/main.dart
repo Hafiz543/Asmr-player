@@ -18,15 +18,20 @@
 //  - Login guest tetap di latar belakang (maks 2 host x 8 dtk), tidak
 //    pernah memblokir UI, tidak ada retry otomatis.
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:just_audio_background/just_audio_background.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
 
 import 'api/asmr_api.dart';
 import 'app_deps.dart';
 import 'player/player_service.dart';
 import 'services/app_store.dart';
 import 'services/download_service.dart';
+import 'subtitle/bergamot_translator.dart';
+import 'subtitle/model_download_service.dart';
 import 'subtitle/offline_translator.dart';
 import 'subtitle/translator.dart';
 import 'ui/home_page.dart';
@@ -113,15 +118,40 @@ Future<void> main() async {
     api.setToken(store.accountToken);
   }
   final player = PlayerService();
+  // v0.8.0: penerjemah offline ML Kit (plugin native sendiri) +
+  // cadangan Bergamot (model manual) + service unduhan background.
+  // Folder model Bergamot di penyimpanan aplikasi. getApplication-
+  // DocumentsDirectory di-timeout 3 detik (jangan pernah menahan
+  // startup); kalau gagal, pakai folder temp sebagai fallback.
+  Directory docsDir;
+  try {
+    docsDir = await getApplicationDocumentsDirectory()
+        .timeout(const Duration(seconds: 3));
+  } catch (_) {
+    docsDir = Directory.systemTemp;
+  }
+  final bergamot = BergamotTranslator(
+    baseDir: Directory(p.join(docsDir.path, 'bergamot')),
+  );
+  final offlineTranslator = OfflineTranslator(bergamotFallback: bergamot);
+  final modelDownloadService = ModelDownloadService(
+    translator: offlineTranslator,
+    store: loadedStore,
+  );
   final deps = AppDeps(
     api: api,
     store: store,
     player: player,
     downloads: DownloadService(api),
     translator: GeminiTranslator(),
-    offlineTranslator: OfflineTranslator(),
+    offlineTranslator: offlineTranslator,
+    modelDownloadService: modelDownloadService,
+    bergamotTranslator: bergamot,
   );
   unawaited(api.loginGuestBackground());
+  // v0.8.0: lanjutkan unduhan model yang tertunda dari sesi
+  // sebelumnya (di background, tidak memblokir UI).
+  unawaited(modelDownloadService.resumePending());
   runApp(AsmrApp(deps: deps));
 }
 

@@ -6,6 +6,8 @@ import 'package:asmr_player/app_deps.dart';
 import 'package:asmr_player/player/player_service.dart';
 import 'package:asmr_player/services/app_store.dart';
 import 'package:asmr_player/services/download_service.dart';
+import 'package:asmr_player/subtitle/bergamot_translator.dart';
+import 'package:asmr_player/subtitle/model_download_service.dart';
 import 'package:asmr_player/subtitle/offline_translator.dart';
 import 'package:asmr_player/subtitle/translator.dart';
 import 'package:asmr_player/ui/home_page.dart';
@@ -233,13 +235,21 @@ Future<AppDeps> _depsForTest() async {
     ),
   );
   final store = await AppStore.load();
+  final offlineTranslator = OfflineTranslator(engine: _FlakyEngine());
   return AppDeps(
     api: AsmrApi(dio: dio),
     store: store,
     player: PlayerService(),
     downloads: DownloadService(AsmrApi(dio: dio), dio: dio),
     translator: GeminiTranslator(dio: dio),
-    offlineTranslator: OfflineTranslator(engine: _FlakyEngine()),
+    offlineTranslator: offlineTranslator,
+    modelDownloadService: ModelDownloadService(
+      translator: offlineTranslator,
+      store: store,
+    ),
+    bergamotTranslator: BergamotTranslator(
+      baseDir: Directory.systemTemp.createTempSync('bergamot-test'),
+    ),
   );
 }
 

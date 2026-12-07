@@ -91,6 +91,15 @@ class AppStore extends ChangeNotifier {
   Future<void> setOfflineModelsDownloaded(bool v) =>
       _prefs.setBool('offline_models_downloaded', v);
 
+  /// Unduhan model offline sedang tertunda (v0.8.0): di-set saat
+  /// ModelDownloadService mulai mengunduh, dihapus saat selesai /
+  /// dibatalkan / gagal registrasi. Saat aplikasi dibuka lagi dan
+  /// flag ini masih ada, unduhan dilanjutkan otomatis di background.
+  bool get modelDownloadPending =>
+      _prefs.getBool('model_download_pending') ?? false;
+  Future<void> setModelDownloadPending(bool v) =>
+      _prefs.setBool('model_download_pending', v);
+
   bool get onlySubtitle => _prefs.getBool('only_subtitle') ?? false;
   Future<void> setOnlySubtitle(bool v) => _prefs.setBool('only_subtitle', v);
 

@@ -47,3 +47,12 @@ kotlin {
 flutter {
     source = "../.."
 }
+
+dependencies {
+    // v0.8.0: ML Kit Translate dipakai LANGSUNG (bukan lewat plugin
+    // pihak ketiga google_mlkit_translation — registrasi plugin itu
+    // gagal diam-diam di build release, lihat
+    // SuaraAsmrTranslatorPlugin.kt). Dipakai oleh plugin MethodChannel
+    // milik aplikasi sendiri di paket yang sama.
+    implementation("com.google.mlkit:translate:17.0.3")
+}

@@ -4,6 +4,8 @@ import 'api/asmr_api.dart';
 import 'player/player_service.dart';
 import 'services/app_store.dart';
 import 'services/download_service.dart';
+import 'subtitle/bergamot_translator.dart';
+import 'subtitle/model_download_service.dart';
 import 'subtitle/offline_translator.dart';
 import 'subtitle/translator.dart';
 
@@ -17,6 +19,8 @@ class AppDeps {
     required this.downloads,
     required this.translator,
     required this.offlineTranslator,
+    required this.modelDownloadService,
+    required this.bergamotTranslator,
   });
 
   final AsmrApi api;
@@ -25,6 +29,12 @@ class AppDeps {
   final DownloadService downloads;
   final GeminiTranslator translator;
   final OfflineTranslator offlineTranslator;
+
+  /// Service unduhan model offline (background, v0.8.0).
+  final ModelDownloadService modelDownloadService;
+
+  /// Penerjemah cadangan model manual Bergamot (v0.8.0).
+  final BergamotTranslator bergamotTranslator;
 
   /// Baris subtitle yang sedang aktif (untuk baris kedua mini player).
   /// Diperbarui PlayerPage lewat post-frame callback.

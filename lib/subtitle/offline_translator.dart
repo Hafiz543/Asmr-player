@@ -1,4 +1,5 @@
-import 'package:google_mlkit_translation/google_mlkit_translation.dart';
+import 'bergamot_translator.dart';
+import 'native_translator_engine.dart';
 
 /// Mode terjemahan subtitle (dipilih di Pengaturan, tersimpan lokal).
 enum TranslationMode { auto, offline, gemini }
@@ -27,32 +28,12 @@ abstract class OfflineTranslateEngine {
   Future<void> close();
 }
 
-/// Engine asli: Google ML Kit On-Device Translation (Android/iOS saja).
-class MlKitOfflineTranslateEngine implements OfflineTranslateEngine {
-  final _manager = OnDeviceTranslatorModelManager();
-  OnDeviceTranslator? _translator;
-
-  OnDeviceTranslator get _t => _translator ??= OnDeviceTranslator(
-        sourceLanguage: TranslateLanguage.japanese,
-        targetLanguage: TranslateLanguage.indonesian,
-      );
-
-  @override
-  Future<bool> isModelDownloaded(String bcpCode) =>
-      _manager.isModelDownloaded(bcpCode);
-
-  @override
-  Future<bool> downloadModel(String bcpCode, {bool isWifiRequired = true}) =>
-      _manager.downloadModel(bcpCode, isWifiRequired: isWifiRequired);
-
-  @override
-  Future<String> translateText(String text) => _t.translateText(text);
-
-  @override
-  Future<void> close() async {
-    await _translator?.close();
-  }
-}
+/// Engine asli v0.8.0: plugin native MILIK APLIKASI SENDIRI
+/// (MethodChannel `suara_asmr_translator`, lihat
+/// native_translator_engine.dart). Menggantikan
+/// `google_mlkit_translation` yang gagal terdaftar di build release
+/// (MissingPluginException — unduhan tidak pernah mulai sama sekali).
+typedef MlKitOfflineTranslateEngine = NativeTranslatorEngine;
 
 /// Penerjemah subtitle JP -> ID yang jalan sepenuhnya di HP (ML Kit).
 ///
@@ -63,14 +44,25 @@ class MlKitOfflineTranslateEngine implements OfflineTranslateEngine {
 ///   tanpa konteks baris tetangga — salah satu alasan hasilnya lebih
 ///   literal / kurang natural dibanding Gemini. Jujur soal ini di UI.
 /// - Baris yang gagal diterjemahkan dikembalikan apa adanya (Jepang),
-///   tidak pernah crash. Kalau model belum diunduh, translateBatch
+///   tidak pernah crash. Kalau model belum siap, translateBatch
 ///   mengembalikan null supaya pemanggil bisa menampilkan petunjuk
 ///   "Unduh model dulu", bukan diam-diam menampilkan Jepang.
+///
+/// v0.8.0: pemeriksaan model dibungkus timeout — `isModelDownloaded`
+/// TANPA timeout di v0.7.0 bisa menggantung selamanya kalau Play
+/// Services tidak menjawab, sehingga unduhan tidak pernah mulai dan
+/// tidak ada progres/status sama sekali (gejala yang dilaporkan Fiz:
+/// "bahkan jalan pun enggak").
 class OfflineTranslator {
-  OfflineTranslator({OfflineTranslateEngine? engine})
+  OfflineTranslator({OfflineTranslateEngine? engine, this.bergamotFallback})
       : _engine = engine ?? MlKitOfflineTranslateEngine();
 
   final OfflineTranslateEngine _engine;
+
+  /// Penerjemah cadangan (model manual Bergamot, v0.8.0): dipakai
+  /// kalau model ML Kit belum siap tapi model Bergamot sudah
+  /// diimport. Di-set dari AppDeps; null = tidak ada cadangan.
+  final BergamotTranslator? bergamotFallback;
 
   static const String sourceBcp = 'ja';
   static const String targetBcp = 'id';
@@ -82,11 +74,56 @@ class OfflineTranslator {
   /// tahu kenapa model tidak terunduh — bukan sekadar "gagal".
   String? lastDownloadError;
 
+  /// Self-test registrasi plugin native (v0.8.0): true kalau channel
+  /// `suara_asmr_translator` merespons. False = plugin tidak
+  /// terdaftar di build ini (BUKAN masalah jaringan) — Settings
+  /// menampilkan pesan yang benar, bukan "periksa Play Services".
+  Future<bool> channelAlive() async {
+    final engine = _engine;
+    if (engine is NativeTranslatorEngine) return engine.ping();
+    return true;
+  }
+
+  /// Batas waktu pemeriksaan model (v0.8.0). Tanpa ini, satu panggilan
+  /// `isModelDownloaded` yang menggantung (Play Services tidak
+  /// menjawab) membekukan SELURUH alur unduhan sebelum ada progres.
+  static const checkTimeout = Duration(seconds: 30);
+
+  /// Cek satu model dengan timeout: timeout / exception = dianggap
+  /// BELUM terunduh (bukan hang), supaya alur unduhan tetap jalan
+  /// dan diagnosisnya tercatat di [lastDownloadError].
+  /// [timeout] bisa di-override di test (default [checkTimeout]).
+  Future<bool> isModelDownloadedSafe(
+    String bcpCode, {
+    Duration? timeout,
+  }) async {
+    try {
+      return await _engine
+          .isModelDownloaded(bcpCode)
+          .timeout(timeout ?? checkTimeout);
+    } catch (e) {
+      lastDownloadError = _checkError(bcpCode, e);
+      return false;
+    }
+  }
+
+  static String _checkError(String bcpCode, Object e) {
+    if (e.toString().contains('MissingPluginException')) {
+      return 'Plugin penerjemah tidak terdaftar di build ini '
+          '(MissingPluginException saat cek model $bcpCode). Ini bug '
+          'build, bukan jaringan — laporkan ke developer.';
+    }
+    return 'Cek model $bcpCode tidak menjawab dalam '
+        '${checkTimeout.inSeconds} detik (Play Services lambat / '
+        'tidak merespons). Dianggap belum terunduh; unduhan tetap '
+        'dicoba. ($e)';
+  }
+
   /// Apakah kedua model sudah terunduh (dicek ke ML Kit, bukan ke flag).
   Future<bool> checkModels() async {
     try {
-      final ja = await _engine.isModelDownloaded(sourceBcp);
-      final id = await _engine.isModelDownloaded(targetBcp);
+      final ja = await isModelDownloadedSafe(sourceBcp);
+      final id = await isModelDownloadedSafe(targetBcp);
       _ready = ja && id;
       return _ready;
     } catch (_) {
@@ -148,9 +185,11 @@ class OfflineTranslator {
     for (final bcp in const [sourceBcp, targetBcp]) {
       final name = bcp == sourceBcp ? 'Jepang' : 'Indonesia';
       // 1. Model sudah ada? Lewati — jangan unduh ulang.
+      // v0.8.0: pakai cek ber-timeout supaya alur tidak membeku
+      // di sini kalau Play Services tidak menjawab.
       bool already = false;
       try {
-        already = await _engine.isModelDownloaded(bcp);
+        already = await isModelDownloadedSafe(bcp);
       } catch (_) {}
       if (already) {
         onStatus?.call('Model $name sudah ada.');
@@ -229,11 +268,27 @@ class OfflineTranslator {
         'gagal, periksa Google Play Services dan koneksi.\n($detail)';
   }
 
+  /// Unduh satu model TANPA timeout (dipakai ModelDownloadService).
+  /// Berbeda dengan [downloadModelsDetailed] yang memakai timeout
+  /// 5 menit: di koneksi lambat (VPN 2–15 KB/s, model ~30 MB),
+  /// timeout itu membuat unduhan tidak pernah bisa selesai.
+  Future<bool> engineDownloadModel(String bcpCode) =>
+      _engine.downloadModel(bcpCode, isWifiRequired: false);
+
   /// Terjemahkan [lines] satu per satu. Mengembalikan null kalau model
   /// belum siap; daftar kosong mengembalikan daftar kosong.
+  /// v0.8.0: kalau model ML Kit belum siap tapi model manual Bergamot
+  /// sudah diimport, pakai Bergamot sebagai cadangan.
   Future<List<String>?> translateBatch(List<String> lines) async {
     if (lines.isEmpty) return const [];
-    if (!await checkModels()) return null;
+    if (!await checkModels()) {
+      final fallback = bergamotFallback;
+      if (fallback != null) {
+        final out = await fallback.translateBatch(lines);
+        if (out != null) return out;
+      }
+      return null;
+    }
     final out = <String>[];
     for (final line in lines) {
       if (line.trim().isEmpty) {

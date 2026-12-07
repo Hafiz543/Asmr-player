@@ -2,7 +2,7 @@ name: asmr_player
 description: "Pemutar ASMR online pribadi dengan subtitle terjemahan Indonesia."
 # Proyek pribadi, jangan dipublikasikan ke pub.dev / Play Store.
 publish_to: 'none'
-version: 0.7.0+7
+version: 0.8.0+8
 
 environment:
   sdk: ^3.13.7
@@ -21,7 +21,13 @@ dependencies:
   shared_preferences: ^2.5.3
   path_provider: ^2.1.5
   path: ^1.9.1
-  google_mlkit_translation: ^1.0.3
+  # v0.8.0: model manual Bergamot (Firefox Translations) + file picker.
+  # google_mlkit_translation DIHAPUS — plugin itu gagal terdaftar di
+  # build release (MissingPluginException); ML Kit kini dipakai
+  # langsung lewat plugin native milik aplikasi sendiri
+  # (SuaraAsmrTranslatorPlugin.kt + native_translator_engine.dart).
+  mariannmt_wrapper: ^1.0.4
+  file_picker: ^13.5.0
   # Buka URL di browser (halaman unduhan GitHub saat ada update).
   url_launcher: ^6.3.2
 

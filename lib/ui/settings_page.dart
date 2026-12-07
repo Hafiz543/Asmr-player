@@ -9,9 +9,13 @@ import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import 'package:file_picker/file_picker.dart';
+
 import '../api/asmr_api.dart';
 import '../app_deps.dart';
 import '../services/update_checker.dart';
+import '../subtitle/bergamot_translator.dart';
+import '../subtitle/model_download_service.dart';
 import 'format.dart';
 import 'theme.dart';
 import 'widgets.dart';
@@ -50,7 +54,17 @@ class _SettingsTabState extends State<SettingsTab> {
   bool _testingHosts = false;
   String _mode = 'auto';
   String _offlineStatus = 'Memeriksa model…';
-  bool _downloadingModels = false;
+  // v0.8.0: status unduhan TIDAK LAGI disimpan di State widget
+  // (itu yang membuat tombol stuck di v0.7.0 kalau Future
+  // menggantung) — melainkan di ModelDownloadService (hidup selama
+  // aplikasi hidup, di AppDeps). Widget ini hanya me-render-nya.
+  // Self-test registrasi plugin native: null = sedang diperiksa,
+  // false = plugin tidak terdaftar di build ini (bug build, bukan
+  // jaringan) — ditampilkan apa adanya.
+  bool? _pluginAlive;
+  Map<String, String>? _bergamotStatus;
+  bool _importingModels = false;
+  String? _bergamotTestResult;
   bool _dual = true;
   double _scale = 1.0;
   int _offsetMs = 0;
@@ -92,52 +106,111 @@ class _SettingsTabState extends State<SettingsTab> {
 
   Future<void> _refreshOfflineStatus() async {
     final ready = await deps.offlineTranslator.checkModels();
+    final alive = await deps.offlineTranslator.channelAlive();
+    final bergamotStatus = await deps.bergamotTranslator.status();
     if (!mounted) return;
     setState(() {
       _offlineStatus = ready
           ? 'Model siap — terjemahan offline bisa dipakai.'
           : 'Model belum diunduh.';
+      _pluginAlive = alive;
+      _bergamotStatus = bergamotStatus;
     });
   }
 
-  Future<void> _downloadOfflineModels() async {
-    setState(() {
-      _downloadingModels = true;
-      _offlineStatus = 'Mengunduh model…';
-    });
-    // v0.7.0: pakai downloadModelsDetailed — timeout 5 menit/model,
-    // retry otomatis, dan pesan diagnosis yang sebenarnya (bukan
-    // sekadar "gagal"). Model diunduh dari server Google lewat
-    // Google Play Services; kalau itu yang bermasalah, pesannya
-    // menjelaskannya + langkah perbaikannya.
-    final result = await deps.offlineTranslator.downloadModelsDetailed(
-      onStatus: (msg) {
-        if (mounted) setState(() => _offlineStatus = msg);
-      },
-    );
-    final ok = result.ok;
-    if (!mounted) return;
-    await deps.store.setOfflineModelsDownloaded(ok);
-    if (!mounted) return;
-    setState(() {
-      _downloadingModels = false;
-      _offlineStatus = ok
-          ? 'Model siap — terjemahan offline bisa dipakai.'
-          : (result.error ??
-              'Gagal mengunduh model. Coba lagi dengan koneksi yang '
-                  'lebih cepat.');
-    });
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          ok
-              ? 'Model offline berhasil diunduh'
-              : 'Gagal mengunduh model offline — lihat alasannya di atas, '
-                  'lalu tekan "Unduh model" lagi.',
+  /// Mulai unduhan model ML Kit di background (v0.8.0): service-nya
+  /// hidup selama aplikasi hidup — keluar dari Pengaturan TIDAK
+  /// membatalkan unduhan, dan tombol tidak pernah stuck. Tanpa
+  /// timeout 5 menit (model ~30 MB/bahasa bisa berjam-jam di VPN
+  /// 2–15 KB/s); progres = langkah + waktu berlalu.
+  void _startModelDownload() {
+    deps.modelDownloadService.startDownload();
+  }
+
+  void _cancelModelDownload() {
+    deps.modelDownloadService.cancelDownload();
+  }
+
+  /// Import file model manual Bergamot yang dipilih pengguna.
+  Future<void> _importBergamotModels() async {
+    setState(() => _importingModels = true);
+    try {
+      final picked = await FilePicker.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['gz', 'bin', 'spm'],
+      );
+      final paths = picked.map((f) => f.path).whereType<String>().toList();
+      if (paths.isEmpty) {
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Tidak ada file yang bisa dibaca.'),
+            ),
+          );
+        }
+        return;
+      }
+      final result = await deps.bergamotTranslator.importFiles(paths);
+      final status = await deps.bergamotTranslator.status();
+      if (!mounted) return;
+      setState(() => _bergamotStatus = status);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            result.imported.isEmpty
+                ? 'Tidak ada file model yang dikenali.'
+                    '${result.skipped.isNotEmpty ? ' Dilewati: ${result.skipped.join(', ')}.' : ''}'
+                : 'Diimport: ${result.imported.join(', ')}.'
+                    '${result.skipped.isNotEmpty ? ' Dilewati: ${result.skipped.join(', ')}.' : ''}',
+          ),
+          duration: const Duration(seconds: 5),
         ),
-        duration: const Duration(seconds: 4),
-      ),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal import model: $e')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _importingModels = false);
+    }
+  }
+
+  /// Uji terjemahan Bergamot dengan satu kalimat contoh.
+  Future<void> _testBergamot() async {
+    setState(() => _bergamotTestResult = 'Menerjemahkan…');
+    final out = await deps.bergamotTranslator.translateOne(
+      'こんにちは、元気ですか？',
     );
+    if (!mounted) return;
+    setState(() {
+      _bergamotTestResult = out == null
+          ? 'Model Bergamot belum lengkap — import dulu ke-6 file.'
+          : 'こんにちは、元気ですか？\n→ $out';
+    });
+  }
+
+  Future<void> _deleteBergamotModels() async {
+    try {
+      final dir = deps.bergamotTranslator.baseDir;
+      if (await dir.exists()) await dir.delete(recursive: true);
+      final status = await deps.bergamotTranslator.status();
+      if (!mounted) return;
+      setState(() {
+        _bergamotStatus = status;
+        _bergamotTestResult = null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Model manual Bergamot dihapus')),
+      );
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Gagal menghapus model: $e')),
+        );
+      }
+    }
   }
 
   Future<void> _testHosts() async {
@@ -569,13 +642,165 @@ class _SettingsTabState extends State<SettingsTab> {
               style: TextStyle(color: WebColors.dim, fontSize: 12),
             ),
             const SizedBox(height: 12),
-            Text(_offlineStatus, style: bodyStyle(size: 13)),
+            // --- Terjemahan offline (ML Kit, plugin native sendiri) ---
+            // v0.8.0: status unduhan berasal dari ModelDownloadService
+            // (ChangeNotifier, hidup selama aplikasi hidup) — keluar
+            // dari Pengaturan tidak membatalkan unduhan dan tombol
+            // tidak pernah stuck.
+            ListenableBuilder(
+              listenable: deps.modelDownloadService,
+              builder: (context, _) {
+                final svc = deps.modelDownloadService;
+                final running = svc.isRunning;
+                final elapsed = formatDuration(svc.elapsed);
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(_offlineStatus, style: bodyStyle(size: 13)),
+                    const SizedBox(height: 4),
+                    Text(
+                      _pluginAlive == null
+                          ? 'Memeriksa plugin penerjemah…'
+                          : _pluginAlive!
+                              ? 'Plugin penerjemah: aktif.'
+                              : 'Plugin penerjemah: TIDAK TERDAFTAR di build '
+                                  'ini — unduhan tidak bisa jalan. Ini bug '
+                                  'build, bukan jaringan/VPN. Perbarui '
+                                  'aplikasi.',
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: _pluginAlive == false
+                            ? Colors.red
+                            : WebColors.dim,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      svc.step,
+                      style: bodyStyle(size: 13),
+                    ),
+                    if (running && svc.startedAt != null) ...[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Waktu berlalu: $elapsed — biarkan berjalan, '
+                        'boleh keluar dari Pengaturan.',
+                        style: const TextStyle(
+                          color: WebColors.dim,
+                          fontSize: 12,
+                        ),
+                      ),
+                    ],
+                    if (svc.lastRawError != null &&
+                        svc.phase == ModelDownloadPhase.error) ...[
+                      const SizedBox(height: 4),
+                      SelectableText(
+                        'Detail error: ${svc.lastRawError}',
+                        style: const TextStyle(
+                          color: WebColors.dim,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        pinkButton(
+                          running
+                              ? 'Mengunduh…'
+                              : 'Unduh model di latar belakang',
+                          running ? null : _startModelDownload,
+                        ),
+                        if (running) ...[
+                          const SizedBox(width: 8),
+                          surfaceButton('Batalkan', _cancelModelDownload),
+                        ],
+                      ],
+                    ),
+                    const SizedBox(height: 4),
+                    const Text(
+                      'Model Jepang + Indonesia (~30 MB per bahasa) '
+                      'diunduh sekali dari Google lewat Play Services. '
+                      'Di koneksi lambat (VPN 2–15 KB/s) bisa '
+                      'berjam-jam — unduhan ini tanpa batas waktu, '
+                      'jalan di background, dan dilanjutkan otomatis '
+                      'kalau aplikasi ditutup lalu dibuka lagi. ML Kit '
+                      'tidak memberi progres persen/MB, jadi yang '
+                      'tampil adalah langkah + waktu berlalu.',
+                      style: TextStyle(color: WebColors.dim, fontSize: 12),
+                    ),
+                  ],
+                );
+              },
+            ),
+            const SizedBox(height: 16),
+            // --- Model manual (Bergamot / Firefox Translations) ---
+            const Text(
+              'Model manual (Bergamot)',
+              style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Model ML Kit TIDAK bisa diunduh manual (Google tidak '
+              'mempublikasikan file-nya). Alternatifnya: model Mozilla '
+              'Firefox Translations (Jepang→Inggris→Indonesia) yang '
+              'file-nya bebas diunduh, lalu diimport ke aplikasi. '
+              'Unduh ke-6 file .gz di bawah (total ~53 MB), boleh '
+              'diunduh di laptop lalu dipindah ke HP lewat kabel, '
+              'kemudian pilih file-nya di sini.',
+              style: TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
             const SizedBox(height: 8),
-            pinkButton(
-              _downloadingModels
-                  ? 'Mengunduh model…'
-                  : 'Unduh model offline (Jepang + Indonesia)',
-              _downloadingModels ? null : _downloadOfflineModels,
+            for (final entry in BergamotTranslator.downloadUrls.entries) ...[
+              Text(
+                entry.key == BergamotTranslator.jaEnKey
+                    ? 'Jepang → Inggris:'
+                    : 'Inggris → Indonesia:',
+                style: bodyStyle(size: 13),
+              ),
+              for (final url in entry.value.values)
+                SelectableText(
+                  url,
+                  style: const TextStyle(
+                    color: WebColors.accent,
+                    fontSize: 11,
+                  ),
+                ),
+              const SizedBox(height: 4),
+            ],
+            const SizedBox(height: 4),
+            Text(
+              _bergamotStatus == null
+                  ? 'Memeriksa model manual…'
+                  : 'Model manual — Jepang→Inggris: '
+                      '${_bergamotStatus![BergamotTranslator.jaEnKey]}; '
+                      'Inggris→Indonesia: '
+                      '${_bergamotStatus![BergamotTranslator.enIdKey]}.',
+              style: bodyStyle(size: 13),
+            ),
+            if (_bergamotTestResult != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                _bergamotTestResult!,
+                style: bodyStyle(size: 13),
+              ),
+            ],
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                pinkButton(
+                  _importingModels
+                      ? 'Mengimport…'
+                      : 'Pilih file model (.gz)',
+                  _importingModels ? null : _importBergamotModels,
+                ),
+                const SizedBox(width: 8),
+                surfaceButton('Uji terjemahan', _testBergamot),
+              ],
+            ),
+            const SizedBox(height: 8),
+            surfaceButton(
+              'Hapus model manual',
+              _deleteBergamotModels,
             ),
             const SizedBox(height: 12),
             Row(

@@ -434,10 +434,14 @@ otomatis di dalam aplikasi tetap **tidak bisa** (APK sideload).
 
 1. Di aplikasi: Pengaturan → "Mode terjemahan" → pilih **Offline**
    (atau **Otomatis** tanpa kunci Gemini — otomatis pakai Offline).
-2. Ketuk **"Unduh model offline (Jepang + Indonesia)"** dan tunggu
-   sampai status berubah jadi "Model siap". Unduhan butuh internet —
-   pakai VPN kalau gagal (model diunduh dari server Google, bukan dari
-   asmr.one). Ukuran puluhan MB per bahasa; unduhan memakai data
+2. Ketuk **"Unduh model di latar belakang"** dan biarkan berjalan —
+   boleh keluar dari Pengaturan, unduhan tetap jalan. Status
+   menampilkan langkah + waktu berlalu (ML Kit tidak memberi
+   progres persen/MB). Unduhan butuh internet — pakai VPN kalau
+   gagal (model diunduh dari server Google, bukan dari asmr.one).
+   Ukuran ~30 MB per bahasa; di VPN 2–15 KB/s bisa berjam-jam —
+   unduhan ini tanpa batas waktu dan dilanjutkan otomatis kalau
+   aplikasi ditutup lalu dibuka lagi. Unduhan memakai data
    seluler kalau tidak ada Wi-Fi.
 3. Putar karya ber-subtitle seperti biasa — terjemahan jalan di HP,
    tanpa internet dan tanpa kunci API.
@@ -448,11 +452,59 @@ otomatis di dalam aplikasi tetap **tidak bisa** (APK sideload).
    juga masuk cache lokal yang sama, tapi dipisah dengan awalan
    `offline|` supaya tidak tercampur hasil Gemini.
 
-Paket yang dipakai: `google_mlkit_translation` 1.0.3 (ML Kit
-On-Device Translation, Android/iOS saja; bukan paket
-`google_mlkit_translate` — nama itu tidak ada di pub.dev).
-Butuh Flutter >=3.44, Android compileSdk 36 / AGP 9.1 — sudah
-dipenuhi proyek ini (Flutter 3.47.9, AGP 9.1.0).
+### v0.8.0 — kenapa unduhan dulu tidak pernah jalan
+
+Gejala di HP Fiz: menekan "Unduh model" tidak memulai apa-apa
+("bahkan jalan pun enggak"), dengan error
+`MissingPluginException (No implementation found for method
+nlp#manageLanguageModelModels on channel
+google_mlkit_on_device_translator)`. Itu BUKAN jaringan/VPN/
+kecepatan — plugin pihak ketiga `google_mlkit_translation`
+gagal terdaftar di build release: konstruktor handler-nya
+(`TextTranslator`) langsung membuat `GenericModelManager()` →
+`RemoteModelManager.getInstance()`, dan kalau itu melempar saat
+registrasi, `GeneratedPluginRegistrant` menelan exception-nya
+(try/catch + Log saja) sehingga channel tidak punya handler.
+Perbaikan v0.8.0: ML Kit dipakai LANGSUNG lewat plugin native
+milik aplikasi sendiri (`SuaraAsmrTranslatorPlugin.kt`, channel
+`suara_asmr_translator`) — registrasi hanya membuat MethodChannel,
+tidak menyentuh ML Kit, jadi tidak bisa gagal diam-diam. Pengaturan
+menampilkan hasil self-test registrasi (`ping`) dan membedakan
+error registrasi dari gagal jaringan.
+
+### Model manual (Bergamot / Firefox Translations, v0.8.0)
+
+Model ML Kit TIDAK bisa diunduh manual (Google tidak
+mempublikasikan file-nya). Alternatifnya: model Mozilla Firefox
+Translations — file-nya bebas diunduh sebagai .gz dari registry
+Mozilla, dijalankan di HP lewat plugin `mariannmt_wrapper`
+(Bergamot/Marian). Alurnya Jepang → Inggris → Indonesia (pivot,
+karena tidak ada model ja→id langsung).
+
+1. Unduh ke-6 file .gz ini (total ~53 MB) — boleh diunduh di
+   laptop/PC lalu dipindah ke HP lewat kabel:
+   - Jepang→Inggris ("base-memory", Release Android):
+     `.../models/ja-en/cjk_retrain_base-memory_NLRJLD_pQFyrvgKtbie2nA/exported/model.jaen.intgemm.alphas.bin.gz` (~32,6 MB),
+     `.../vocab.jaen.spm.gz`, `.../lex.50.50.jaen.s2t.bin.gz`
+     (base: `https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/`)
+   - Inggris→Indonesia ("tiny", Release):
+     `.../models/en-id/spring-2024_bbjDBFoDTNGSUo2if3ET_A/exported/model.enid.intgemm.alphas.bin.gz` (~12,5 MB),
+     `.../vocab.enid.spm.gz`, `.../lex.50.50.enid.s2t.bin.gz`
+   (Daftar lengkap + URL persis ada di Pengaturan → "Model manual
+   (Bergamot)"; registry: `.../db/models.json`.)
+2. Di aplikasi: Pengaturan → "Model manual (Bergamot)" → "Pilih
+   file model (.gz)" → pilih ke-6 file. Aplikasi men-decompress
+   dan menyimpannya ke penyimpanan aplikasi.
+3. Kalau model ML Kit belum siap tapi model Bergamot lengkap,
+   terjemahan offline otomatis memakai Bergamot. Tombol "Uji
+   terjemahan" menerjemahkan contoh `こんにちは、元気ですか？`.
+   Model Mozilla berlisensi MPL-2.0.
+
+Paket yang dipakai: ML Kit `com.google.mlkit:translate:17.0.3`
+langsung (bukan lewat plugin pihak ketiga) + `mariannmt_wrapper`
+1.0.4 + `file_picker` 13.5.0. Butuh Flutter >=3.44, Android
+compileSdk 36 / AGP 9.1 — sudah dipenuhi proyek ini
+(Flutter 3.47.9, AGP 9.1.0).
 
 ## Build
 
