@@ -1,17 +1,49 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+// Kunci release permanen (2026-12-07): build release ditandatangani
+// dengan SATU keystore yang sama di semua build GitHub Actions, supaya
+// update bisa install di atas versi lama tanpa uninstall. Sebelum ini,
+// build memakai kunci debug yang dibuat ulang tiap runner baru —
+// tanda tangan beda tiap build, Android menolak install di atasnya
+// ("nabrak") dan Fiz harus uninstall dulu (data ikut hilang).
+// keystore.properties dibuat oleh workflow dari GitHub Secret
+// KEYSTORE_BASE64 (file keystore TIDAK pernah masuk repo — repo ini
+// publik). Tanpa keystore.properties, fallback ke debug seperti dulu.
+val keystoreProperties = Properties()
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+if (keystorePropertiesFile.exists()) {
+    keystoreProperties.load(keystorePropertiesFile.inputStream())
+}
+
 android {
     namespace = "com.fiz.asmrplayer.asmr_player"
-    compileSdk = flutter.compileSdkVersion
+    // v0.8.1: compileSdk 37 — dependensi mariannmt_wrapper (Bergamot,
+    // model manual) mengharuskan compileSdk 37+ (checkReleaseAarMetadata
+    // gagal di android-36 pada build v0.8.0 run #9). targetSdk tetap
+    // ikut Flutter (36); hanya compileSdk yang dinaikkan.
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    signingConfigs {
+        create("release") {
+            if (keystorePropertiesFile.exists()) {
+                storeFile = file(keystoreProperties["storeFile"] as String)
+                storePassword = keystoreProperties["storePassword"] as String
+                keyAlias = keystoreProperties["keyAlias"] as String
+                keyPassword = keystoreProperties["keyPassword"] as String
+            }
+        }
     }
 
     defaultConfig {
@@ -31,9 +63,15 @@ android {
 
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            // Pakai kunci release permanen kalau keystore.properties ada
+            // (build GitHub Actions setelah secrets disiapkan); kalau
+            // tidak ada (build lokal / sebelum secrets ada), tetap
+            // pakai kunci debug seperti dulu.
+            signingConfig = if (keystorePropertiesFile.exists()) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 }
