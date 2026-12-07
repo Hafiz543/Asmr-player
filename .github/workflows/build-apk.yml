@@ -62,11 +62,32 @@ jobs:
       - name: Test
         run: flutter test
 
+      - name: Restore release keystore
+        # Kunci release permanen (2026-12-07): SATU keystore untuk semua
+        # build, supaya update bisa install di atas versi lama tanpa
+        # uninstall. Sebelum ini build memakai kunci debug yang dibuat
+        # ulang tiap runner baru — tanda tangan beda tiap build, Android
+        # menolak install di atasnya. Keystore disimpan sebagai GitHub
+        # Secret (base64), TIDAK pernah masuk repo (repo ini publik).
+        # Secrets yang harus ada: KEYSTORE_BASE64, KEYSTORE_PASSWORD,
+        # KEY_ALIAS, KEY_PASSWORD.
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          echo "$KEYSTORE_BASE64" | base64 --decode > android/app/release.keystore
+          cat > android/keystore.properties <<'EOF'
+          storeFile=release.keystore
+          storePassword=${{ secrets.KEYSTORE_PASSWORD }}
+          keyAlias=${{ secrets.KEY_ALIAS }}
+          keyPassword=${{ secrets.KEY_PASSWORD }}
+          EOF
+
       - name: Build release APK
         # Release: lebih kecil dan lebih cepat dari debug. Hanya arm64
         # (HP Android modern, termasuk HP Fiz) — satu file saja.
-        # Signing masih pakai kunci debug bawaan template Flutter,
-        # jadi bisa langsung di-install (sideload).
+        # Ditandatangani dengan kunci release permanen (lihat langkah
+        # Restore release keystore di atas), jadi bisa langsung
+        # di-install di atas versi lama (sideload) tanpa uninstall.
         run: flutter build apk --release --target-platform android-arm64
 
       - name: Upload APK
@@ -74,4 +95,3 @@ jobs:
         with:
           name: asmr-player-release-apk
           path: build/app/outputs/flutter-apk/*.apk
-          
