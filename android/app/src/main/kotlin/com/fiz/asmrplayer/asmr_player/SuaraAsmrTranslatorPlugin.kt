@@ -71,7 +71,7 @@ class SuaraAsmrTranslatorPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
         channel = null
         try {
             translator?.close()
-        } catch (_) {
+        } catch (_: Exception) {
         }
         translator = null
     }
@@ -202,7 +202,7 @@ class SuaraAsmrTranslatorPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             "close" -> {
                 try {
                     translator?.close()
-                } catch (_) {
+                } catch (_: Exception) {
                 }
                 translator = null
                 result.success(null)
