@@ -135,7 +135,11 @@ void main() {
     });
   });
 
-  group('Pemulihan single player instance (v0.9.0)', () {
+  group('Pemulihan single player instance (v0.9.0, diubah v0.9.1)', () {
+    // v0.9.1: pemulihan TIDAK LAGI dispose + buat player baru —
+    // _recreatePlayer() dihapus karena justru melahirkan player
+    // kedua (lihat doc PlayerService). Pemulihan kini stop() lalu
+    // setAudioSource ulang pada instance YANG SAMA.
     test('isSinglePlayerInstanceError mengenali pesannya', () {
       expect(
         PlayerService.isSinglePlayerInstanceError(
@@ -159,15 +163,16 @@ void main() {
       );
     });
 
-    test('error sekali -> dispose + player baru + track jalan', () async {
+    test('error sekali -> stop + setAudioSource ulang di instance '
+        'yang sama, track jalan (v0.9.1)', () async {
       final fakes = <_FakeAudioPlayer>[];
       var created = 0;
       final svc = PlayerService(
         backgroundInitFuture: Future.value(),
         playerFactory: () {
           created++;
-          // Hanya player PERTAMA yang melempar saat setAudioSource;
-          // player hasil pemulihan harus sukses.
+          // Hanya percobaan setAudioSource PERTAMA yang melempar;
+          // percobaan ulang pada instance yang sama harus sukses.
           final f = _FakeAudioPlayer()
             ..throwSingleInstanceOnce = created == 1;
           fakes.add(f);
@@ -181,15 +186,18 @@ void main() {
         streamCandidatesFor: (it) => [it.track.mediaStreamUrl!],
       );
       expect(svc.playbackError, isNull);
-      // Player pertama di-dispose lalu dibuat player kedua.
-      expect(fakes.length, 2);
-      expect(fakes[0].disposed, isTrue);
-      expect(fakes[1].playCount, 1);
+      // v0.9.1: TETAP SATU player — tidak ada dispose, tidak ada
+      // player kedua. Pemulihan memakai stop() + retry.
+      expect(created, 1);
+      expect(fakes.length, 1);
+      expect(fakes[0].disposed, isFalse);
+      expect(fakes[0].stopCount, greaterThanOrEqualTo(1));
+      expect(fakes[0].playCount, 1);
       expect(svc.hasPlayer, isTrue);
     });
 
-    test('error terus-menerus -> pulih sekali saja lalu error jujur',
-        () async {
+    test('error terus-menerus -> pulih sekali saja lalu error jujur, '
+        'tetap satu player (v0.9.1)', () async {
       var created = 0;
       final svc = PlayerService(
         backgroundInitFuture: Future.value(),
@@ -205,9 +213,9 @@ void main() {
         streamCandidatesFor: (it) => [it.track.mediaStreamUrl!],
       );
       expect(svc.playbackError, isNotNull);
-      // Tepat 2 player: asli + satu pemulihan. Tidak ada loop
-      // pemulihan tanpa batas.
-      expect(created, 2);
+      // v0.9.1: tepat 1 player — pemulihan tidak pernah membuat
+      // player baru, berapa pun kegagalannya.
+      expect(created, 1);
     });
   });
 

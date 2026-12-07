@@ -87,6 +87,59 @@ class QueueItem {
 ///    muncul, dispose player lama (membersihkan `_playerId`), buat
 ///    player baru, ulangi track sekali; kalau tetap gagal, tampilkan
 ///    error jujur lewat `playbackError`.
+///
+/// v0.9.1 — perbaikan pemutaran (Fiz, v0.9.0 di HP: error PERSIS
+/// SAMA di PUTARAN PERTAMA — ketuk track -> "memuat audio" LAMA ->
+/// "just_audio_background supports only a single player instance";
+/// file unduhan tetap bisa diputar, streaming tidak):
+///
+/// BUKTI KODE (bukan asumsi), diverifikasi dari source paket di pub
+/// cache (just_audio_background 0.0.1-beta.17, just_audio 0.10.6):
+/// - Throw itu HANYA ada di `_JustAudioBackgroundPlugin.init()`
+///   (background, baris 130-136): throw kalau `_playerId != null`.
+///   `_playerId` HANYA di-set oleh `init` yang sukses dan HANYA
+///   dibersihkan `disposePlayer` kalau id-nya cocok;
+///   `disposeAllPlayers` TIDAK membersihkannya (baris 154-160).
+///   Jadi error ini = ADA AKTIVASI KEDUA tanpa dispose yang cocok.
+/// - Grep seluruh lib/ membuktikan hanya ADA SATU situs konstruksi
+///   `AudioPlayer` (`_playerFactory()` di sini), satu `PlayerService`
+///   di main(), satu `JustAudioBackground.init()`. Trim, mini player,
+///   riwayat, dan semua tab memakai player yang sama — tidak ada
+///   player kedua dari jalur lain.
+/// - LUBANG NYATA v0.9.0: `_recreatePlayer()` me-reset
+///   `_playerCreation = null` SEBELUM `old.dispose()` selesai.
+///   Kalau ada `_playCurrent` lain yang bersamaan (ketuk track
+///   kedua / ketuk tombol play saat load menggantung / "Coba lagi"
+///   saat percobaan lama masih jalan) memanggil `ensurePlayer()` di
+///   jendela itu, `_createPlayer` KEDUA berjalan dan DUA AudioPlayer
+///   hidup bersamaan — aktivasi kedua langsung kena throw ini, dan
+///   "Coba lagi" pun gagal selamanya karena `_playerId` tidak pernah
+///   dibersihkan. Inilah yang membuat error v0.9.0 tampak "permanen"
+///   di HP Fiz.
+/// - "Memuat audio" LAMA juga terjelaskan: tiap kandidat stream
+///   timeout 45 dtk (2 URL x 2 ronde = sampai 180 dtk), lalu
+///   fallback unduh-dulu memakai `Dio()` polos TANPA timeout —
+///   di jaringan Fiz (VPN 4,9 KB/s) file bisa menggantung puluhan
+///   menit dengan status "memuat audio".
+///
+/// Perbaikan v0.9.1 (struktural, bukan menambal gejala):
+/// 1. SATU player seumur hidup aplikasi: `_recreatePlayer()`
+///    DIHAPUS total. Tidak ada lagi dispose/recreate player di
+///    jalur playback. Guard `_playerCreation` tidak pernah di-reset
+///    saat pembuatan masih berjalan, jadi dua AudioPlayer tidak
+///    bisa lagi tercipta bersamaan.
+/// 2. Pemulihan "single player instance" dilakukan pada instance
+///    YANG SAMA: `player.stop()` dulu (deaktivasi -> just_audio
+///    memanggil `disposePlayer` dengan id player ini, yang
+///    membersihkan `_playerId` kalau id itu memang milik player
+///    ini), lalu `setAudioSource` ulang — aktivasi baru di instance
+///    yang sama. Sekali per percobaan; kalau tetap gagal, error
+///    jujur lewat `playbackError`.
+/// 3. Timeout kandidat stream 45 dtk -> 30 dtk supaya "memuat
+///    audio" tidak menggantung selama itu sebelum fallback.
+///    Fallback unduh-dulu TIDAK diberi timeout — di jaringan lambat
+///    itu satu-satunya jalur yang terbukti jalan (file unduhan bisa
+///    diputar), memotongnya justru merusak.
 class PlayerService extends ChangeNotifier {
   PlayerService({
     this.backgroundInitFuture,
@@ -111,7 +164,13 @@ class PlayerService extends ChangeNotifier {
   AudioPlayer? _player;
 
   /// Future pembuatan player yang sedang berjalan (supaya dua
-  /// pemanggil bersamaan tidak membuat dua player).
+  /// pemanggil bersamaan tidak membuat dua player). v0.9.1: guard
+  /// ini TIDAK PERNAH di-reset saat pembuatan masih berjalan —
+  /// v0.9.0 me-resetnya di `_recreatePlayer()` SEBELUM dispose
+  /// selesai, dan itulah lubang yang memungkinkan dua AudioPlayer
+  /// hidup bersamaan (aktivasi kedua -> "single player instance").
+  /// Satu-satunya reset adalah di `ensurePlayer` kalau pembuatan
+  /// sudah SELESAI dengan error — bukan saat masih in-flight.
   Future<AudioPlayer>? _playerCreation;
 
   /// True kalau player sudah dibuat.
@@ -153,25 +212,15 @@ class PlayerService extends ChangeNotifier {
     return created;
   }
 
-  /// Buang player lama dan buat yang baru (pemulihan "single player
-  /// instance", v0.9.0). `dispose()` memanggil `disposePlayer`
-  /// dengan id player lama — itu yang membersihkan `_playerId` di
-  /// plugin background, jadi player baru bisa init dengan id baru.
-  Future<AudioPlayer> _recreatePlayer() async {
-    final old = _player;
-    _player = null;
-    _playerCreation = null;
-    await _positionSub?.cancel();
-    _positionSub = null;
-    if (old != null) {
-      try {
-        await old.dispose();
-      } catch (_) {
-        // Dispose lama tidak boleh menggagalkan pemulihan.
-      }
-    }
-    return ensurePlayer();
-  }
+  /// v0.9.1: `_recreatePlayer()` DIHAPUS. Player TIDAK PERNAH
+  /// di-dispose lalu dibuat ulang di jalur playback — SATU instance
+  /// seumur hidup aplikasi. Pemulihan "single player instance"
+  /// dilakukan pada instance yang sama (lihat langkah 5a di
+  /// `_runPlayCurrent`): `stop()` lalu `setAudioSource` ulang.
+  /// Alasan: dispose + recreate adalah jalur yang melahirkan player
+  /// kedua (guard `_playerCreation` di-reset sebelum dispose
+  /// selesai), dan justru itulah yang membuat error v0.9.0
+  /// permanen di HP Fiz.
 
   final List<QueueItem> _queue = [];
   int _index = -1;
@@ -320,8 +369,8 @@ class PlayerService extends ChangeNotifier {
     QueueItem item,
     AudioPlayer player,
   ) async {
-    // v0.9.0: hentikan load sebelumnya yang mungkin masih in-flight
-    // di native SEBELUM memasang source baru — timeout Dart (45 dtk)
+    // v0.9.1: hentikan load sebelumnya yang mungkin masih in-flight
+    // di native SEBELUM memasang source baru — timeout Dart (30 dtk)
     // tidak membatalkan load native, jadi tanpa stop() ini load lama
     // bisa bertumpuk dengan load baru dan mengacaukan aktivasi.
     try {
@@ -330,7 +379,7 @@ class PlayerService extends ChangeNotifier {
     final uri = Uri.parse(url);
     await player
         .setAudioSource(AudioSource.uri(uri, tag: _mediaTag(item)))
-        .timeout(const Duration(seconds: 45));
+        .timeout(const Duration(seconds: 30));
   }
 
   Future<void> _setSourceFile(
@@ -380,8 +429,9 @@ class PlayerService extends ChangeNotifier {
 
   /// Satu percobaan pemutaran (lihat doc kelas untuk urutan jalur).
   /// [allowRecovery]: kalau error "single player instance" muncul
-  /// dan ini masih true, player dibuat ulang sekali lalu percobaan
-  /// diulang satu kali (v0.9.0).
+  /// dan ini masih true, player di-`stop()` lalu percobaan diulang
+  /// satu kali PADA INSTANCE YANG SAMA (v0.9.1 — tidak ada lagi
+  /// dispose/recreate player; lihat langkah 5a).
   Future<void> _runPlayCurrent(
     int gen, {
     required bool allowRecovery,
@@ -486,21 +536,23 @@ class PlayerService extends ChangeNotifier {
       }
     }
 
-    // 5a. Pemulihan "single player instance" (v0.9.0): dispose
-    // player lama (membersihkan _playerId di plugin background),
-    // buat player baru, ulangi track sekali. Dibatasi sekali per
-    // pemanggilan _playCurrent.
+    // 5a. Pemulihan "single player instance" (v0.9.1): TIDAK ADA
+    // lagi dispose/recreate player. `player.stop()` menonaktifkan
+    // player — just_audio memanggil `disposePlayer` dengan id
+    // player INI, yang membersihkan `_playerId` di plugin
+    // background kalau id itu memang milik player ini — lalu
+    // percobaan diulang pada instance YANG SAMA, sehingga
+    // `setAudioSource` berikutnya mengaktivasi ulang dengan init
+    // baru. Dibatasi sekali per pemanggilan _playCurrent. Kalau
+    // `_playerId` ternyata milik player lain yang sudah yatim
+    // (tidak mungkin terjadi lagi dengan satu player seumur hidup),
+    // init tetap gagal dan jatuh ke error jujur di bawah.
     if (allowRecovery && isSinglePlayerInstanceError(lastError)) {
       try {
-        player = await _recreatePlayer();
+        await player.stop();
       } catch (_) {
-        // Pembuatan ulang gagal: jatuh ke error jujur di bawah.
-        if (!_isStale(gen)) {
-          isPreparing = false;
-          playbackError = _friendlyPlaybackError(lastError);
-          notifyListeners();
-        }
-        return;
+        // Stop gagal pun tetap coba ulang: setAudioSource berikut
+        // memanggil stop() lagi di awal (_setSourceUri/_setSourceFile).
       }
       if (_isStale(gen)) return;
       await _runPlayCurrent(gen, allowRecovery: false);
@@ -529,7 +581,7 @@ class PlayerService extends ChangeNotifier {
     final s = raw.toLowerCase();
     final detail = raw.length > 140 ? '${raw.substring(0, 140)}…' : raw;
     if (s.contains('timeoutexception') || s.contains('timed out')) {
-      return 'Pemutaran timeout (45 dtk) — koneksi terlalu lambat atau '
+      return 'Pemutaran timeout (30 dtk) — koneksi terlalu lambat atau '
           'server media tidak merespons. Coba lagi, atau unduh track '
           'dulu.\n($detail)';
     }

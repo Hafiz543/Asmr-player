@@ -3,6 +3,11 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Izin "Musik dan audio" (uji coba atas permintaan Fiz): aplikasi streaming
+         sebenarnya tidak membacanya, tapi izin ini membuat opsi tersebut muncul
+         di Pengaturan > Suara ASMR > Izin sehingga bisa diaktifkan manual. -->
+    <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
+    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <application
         android:label="Suara ASMR"
         android:name="${applicationName}"
