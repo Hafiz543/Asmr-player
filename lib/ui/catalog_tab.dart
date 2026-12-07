@@ -6,6 +6,8 @@
 // - Offline-first v0.3/v0.5 dipertahankan: katalog tersimpan tampil
 //   dulu, shell terang + skeleton + kartu error + "Coba lagi" kalau
 //   tanpa internet/VPN — tidak pernah layar hitam/blank.
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
@@ -40,6 +42,11 @@ class _CatalogTabState extends State<CatalogTab> {
   bool _searching = false;
   bool _onlySubtitle = false;
 
+  /// Pencarian berdasarkan ID tag/VA/circle yang sedang aktif (v0.7.0).
+  /// Kalau tidak null, `_fetchPage` memakai endpoint ID, bukan search
+  /// kata kunci — dan teks "Hasil untuk ..." menampilkan namanya.
+  CatalogRefRequest? _activeRef;
+
   AppDeps get deps => widget.deps;
   String get _lang => deps.store.uiLang;
   String _t(String key) => tr(_lang, key);
@@ -52,6 +59,7 @@ class _CatalogTabState extends State<CatalogTab> {
       if (mounted) setState(() {});
     });
     deps.catalogSearchRequest.addListener(_onExternalSearch);
+    deps.catalogRefRequest.addListener(_onExternalRefSearch);
     _onlySubtitle = deps.store.onlySubtitle;
     final cached = deps.store.cachedWorks;
     if (cached.isNotEmpty) {
@@ -67,6 +75,7 @@ class _CatalogTabState extends State<CatalogTab> {
   @override
   void dispose() {
     deps.catalogSearchRequest.removeListener(_onExternalSearch);
+    deps.catalogRefRequest.removeListener(_onExternalRefSearch);
     _searchController.dispose();
     super.dispose();
   }
@@ -76,7 +85,23 @@ class _CatalogTabState extends State<CatalogTab> {
     if (q == null || q.isEmpty) return;
     deps.catalogSearchRequest.value = null;
     _searchController.text = q;
-    setState(() => _searching = true);
+    setState(() {
+      _searching = true;
+      _activeRef = null;
+    });
+    _loadPage(1);
+  }
+
+  /// Ketuk pill tag/VA/circle: cari lewat endpoint ID (v0.7.0).
+  void _onExternalRefSearch() {
+    final req = deps.catalogRefRequest.value;
+    if (req == null) return;
+    deps.catalogRefRequest.value = null;
+    _searchController.text = req.name;
+    setState(() {
+      _searching = true;
+      _activeRef = req;
+    });
     _loadPage(1);
   }
 
@@ -124,6 +149,19 @@ class _CatalogTabState extends State<CatalogTab> {
         _isOffline = false;
         _showingCached = false;
       });
+      // Preload cover baris pertama di latar belakang (v0.7.0) supaya
+      // grid tidak menunggu unduhan cover satu per satu saat di-scroll.
+      if (mounted) {
+        unawaited(
+          precacheCovers(
+            context,
+            result.works
+                .take(8)
+                .map((w) => deps.api.coverUrl(w.idPadded))
+                .toList(),
+          ),
+        );
+      }
     } on DioException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -144,6 +182,30 @@ class _CatalogTabState extends State<CatalogTab> {
   }
 
   Future<WorksPage> _fetchPage(int page) {
+    // Pencarian ID (ketuk pill tag/VA/circle): endpoint ID langsung.
+    final ref = _activeRef;
+    if (_searching && ref != null) {
+      switch (ref.kind) {
+        case 'tag':
+          return deps.api.worksByTag(
+            int.tryParse(ref.id) ?? 0,
+            page: page,
+            onlySubtitle: _onlySubtitle,
+          );
+        case 'va':
+          return deps.api.worksByVa(
+            ref.id,
+            page: page,
+            onlySubtitle: _onlySubtitle,
+          );
+        case 'circle':
+          return deps.api.worksByCircle(
+            int.tryParse(ref.id) ?? 0,
+            page: page,
+            onlySubtitle: _onlySubtitle,
+          );
+      }
+    }
     final q = _searchController.text.trim();
     if (_searching && q.isNotEmpty) {
       return deps.api.search(q, page: page, onlySubtitle: _onlySubtitle);
@@ -181,13 +243,17 @@ class _CatalogTabState extends State<CatalogTab> {
     setState(() {
       _sort = sort;
       _searching = false;
+      _activeRef = null;
       _searchController.clear();
     });
     _loadPage(1);
   }
 
   void _doSearch(String q) {
-    setState(() => _searching = q.trim().isNotEmpty);
+    setState(() {
+      _searching = q.trim().isNotEmpty;
+      _activeRef = null;
+    });
     _loadPage(1);
   }
 

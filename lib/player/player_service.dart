@@ -17,10 +17,41 @@ class QueueItem {
 }
 
 /// Layanan pemutar: just_audio + background.
-/// URL stream sudah mengandung token (?token=) atau mediaStreamUrl dari
-/// node track. Kalau file sudah diunduh, pemutar memakai file lokal.
-/// v0.4.0: ChangeNotifier (mini player / full player refresh saat track
-/// berganti), sisa sleep timer, dan segmen potong audio (trim).
+///
+/// v0.7.0 — perbaikan pemutaran total (Fiz: track terpilih tapi tidak
+/// pernah bunyi, 0:00/0:00, tombol play mati, bahkan pakai VPN):
+///
+/// AKAR MASALAH yang ditemukan (bukan tebakan):
+/// 1. `main()` v0.3–v0.5 menjalankan `JustAudioBackground.init()`
+///    fire-and-forget, lalu LANGSUNG membuat `AudioPlayer()`.
+///    Padahal `init()` menukar `JustAudioPlatform.instance` ke plugin
+///    background — player yang dibuat SEBELUM penukaran selesai
+///    terikat ke platform yang salah, dan `setAudioSource` dengan
+///    tag MediaItem bisa gagal/diam. Dokumen just_audio_background
+///    mewajibkan init SELESAI dulu baru membuat player. Di v0.7.0
+///    main() menunggu init dengan timeout keras 5 detik sebelum
+///    membuat PlayerService (kalau timeout, tetap jalan dengan
+///    player biasa — bunyi tetap jalan, hanya notifikasi background
+///    yang mungkin tidak muncul).
+/// 2. `_playCurrent` lama hanya mencoba SATU URL sekali, tanpa
+///    try/catch: kalau `setAudioSource` throw (URL/host/token
+///    bermasalah), exception merambat ke UI tanpa pesan — `_current`
+///    sudah ter-set sehingga mini player muncul, tapi durasi tetap
+///    0:00 dan tombol play mati. Persis screenshot Fiz.
+/// 3. URL stream sendiri SEHAT (terverifikasi live 2026-12-07:
+///    `mediaStreamUrl` CDN mentah HTTP 200 audio/mpeg + Range 206;
+///    URL API 302 ke CDN dengan `?verify=...`). Jadi yang rusak
+///    adalah jalur di aplikasi, bukan servernya.
+///
+/// Jalur baru `_playCurrent` (berurutan, semua kegagalan ditangkap):
+///  1. file lokal kalau track sudah diunduh;
+///  2. kandidat stream: `mediaStreamUrl` (CDN langsung, tanpa token)
+///     lalu URL API `api.streamUrl(hash)` (302 + verify);
+///  3. login guest ulang (token bisa basi/kosong) lalu ulangi kandidat;
+///  4. unduh track dulu (Dio, jalur yang sama dengan katalog yang
+///     terbukti jalan) lalu putar file lokal;
+///  5. kalau semua gagal: `playbackError` terisi pesan yang bisa
+///     dibaca + tombol "Coba lagi" di UI — TIDAK PERNAH diam lagi.
 class PlayerService extends ChangeNotifier {
   PlayerService() : _player = AudioPlayer() {
     _positionSub = _player.positionStream.listen(_onPosition);
@@ -40,6 +71,28 @@ class PlayerService extends ChangeNotifier {
   bool segmentLoop = false;
 
   StreamSubscription<Duration>? _positionSub;
+
+  /// true saat track sedang disiapkan (setAudioSource berjalan).
+  /// UI menampilkan spinner, bukan tombol play mati.
+  bool isPreparing = false;
+
+  /// Pesan error pemutaran terakhir (null = tidak ada error).
+  /// Diisi kalau semua jalur (stream, login ulang, unduh) gagal.
+  String? playbackError;
+
+  /// Callback terakhir (disimpan supaya "Coba lagi" bisa mengulang
+  /// dengan jalur yang sama tanpa memanggil ulang dari UI).
+  List<String> Function(QueueItem item)? _lastStreamCandidates;
+  String? Function(QueueItem item)? _lastLocalPathFor;
+  Future<String?> Function(QueueItem item)? _lastDownloadLocalFor;
+  Future<void> Function()? _lastEnsureLoggedIn;
+
+  void clearPlaybackError() {
+    if (playbackError == null && !isPreparing) return;
+    playbackError = null;
+    isPreparing = false;
+    notifyListeners();
+  }
 
   void _onPosition(Duration pos) {
     final end = segmentEnd;
@@ -97,93 +150,255 @@ class PlayerService extends ChangeNotifier {
   Future<void> playQueue(
     List<QueueItem> items,
     int startIndex, {
-    required String Function(QueueItem item) streamUrlFor,
+    required List<String> Function(QueueItem item) streamCandidatesFor,
     String? Function(QueueItem item)? localPathFor,
+    Future<String?> Function(QueueItem item)? downloadLocalFor,
+    Future<void> Function()? ensureLoggedIn,
   }) async {
     _queue
       ..clear()
       ..addAll(items);
     _index = startIndex;
-    await _playCurrent(
-      streamUrlFor: streamUrlFor,
+    _rememberCallbacks(
+      streamCandidatesFor: streamCandidatesFor,
       localPathFor: localPathFor,
+      downloadLocalFor: downloadLocalFor,
+      ensureLoggedIn: ensureLoggedIn,
     );
+    await _playCurrent();
   }
 
-  Future<void> _playCurrent({
-    required String Function(QueueItem item) streamUrlFor,
+  void _rememberCallbacks({
+    required List<String> Function(QueueItem item) streamCandidatesFor,
     String? Function(QueueItem item)? localPathFor,
-  }) async {
+    Future<String?> Function(QueueItem item)? downloadLocalFor,
+    Future<void> Function()? ensureLoggedIn,
+  }) {
+    _lastStreamCandidates = streamCandidatesFor;
+    _lastLocalPathFor = localPathFor;
+    _lastDownloadLocalFor = downloadLocalFor;
+    _lastEnsureLoggedIn = ensureLoggedIn;
+  }
+
+  MediaItem _mediaTag(QueueItem item) => MediaItem(
+        id: '${item.work.id}/${item.track.hash}',
+        title: item.track.title,
+        album: item.work.title,
+        artist: item.work.vas.isNotEmpty
+            ? item.work.vas.map((v) => v.name).join(', ')
+            : (item.work.circle?.name ?? ''),
+      );
+
+  Future<void> _setSourceUri(String url, QueueItem item) async {
+    final uri = Uri.parse(url);
+    await _player
+        .setAudioSource(AudioSource.uri(uri, tag: _mediaTag(item)))
+        .timeout(const Duration(seconds: 45));
+  }
+
+  Future<void> _setSourceFile(String path, QueueItem item) async {
+    await _player
+        .setAudioSource(AudioSource.file(path, tag: _mediaTag(item)))
+        .timeout(const Duration(seconds: 30));
+  }
+
+  void _finishOk() {
+    isPreparing = false;
+    playbackError = null;
+    notifyListeners();
+  }
+
+  /// Coba putar track saat ini lewat semua jalur (lihat doc kelas).
+  /// TIDAK PERNAH throw ke pemanggil: kegagalan total dicatat di
+  /// [playbackError] dan ditampilkan UI dengan tombol "Coba lagi".
+  Future<void> _playCurrent() async {
     if (_index < 0 || _index >= _queue.length) return;
     final item = _queue[_index];
     _current = item;
     // Track baru: segmen potong tidak ikut pindah track.
     clearSegment();
-    _localPathOverride = localPathFor?.call(item);
-    final local = _localPathOverride;
-    final source = local != null
-        ? AudioSource.file(
-            local,
-            tag: MediaItem(
-              id: '${item.work.id}/${item.track.hash}',
-              title: item.track.title,
-              album: item.work.title,
-              artist: item.work.vas.isNotEmpty
-                  ? item.work.vas.map((v) => v.name).join(', ')
-                  : (item.work.circle?.name ?? ''),
-            ),
-          )
-        : AudioSource.uri(
-            Uri.parse(streamUrlFor(item)),
-            tag: MediaItem(
-              id: '${item.work.id}/${item.track.hash}',
-              title: item.track.title,
-              album: item.work.title,
-              artist: item.work.vas.isNotEmpty
-                  ? item.work.vas.map((v) => v.name).join(', ')
-                  : (item.work.circle?.name ?? ''),
-            ),
-          );
-    await _player.setAudioSource(source);
-    await _player.play();
+    isPreparing = true;
+    playbackError = null;
     notifyListeners();
+    Object? lastError;
+
+    Future<bool> tryPlayUri(String url) async {
+      if (url.isEmpty) return false;
+      try {
+        await _setSourceUri(url, item);
+        await _player.play();
+        return true;
+      } catch (e) {
+        lastError = e;
+        return false;
+      }
+    }
+
+    // 1. File lokal kalau track sudah diunduh.
+    _localPathOverride = _lastLocalPathFor?.call(item);
+    final local = _localPathOverride;
+    if (local != null) {
+      try {
+        await _setSourceFile(local, item);
+        await _player.play();
+        _finishOk();
+        return;
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
+    // 2. Kandidat stream berurutan (CDN langsung, lalu URL API).
+    final candidates = _lastStreamCandidates?.call(item) ?? const <String>[];
+    for (final url in candidates) {
+      if (await tryPlayUri(url)) {
+        _finishOk();
+        return;
+      }
+    }
+
+    // 3. Login guest ulang (token bisa basi/kosong), lalu ulangi
+    //    kandidat sekali — URL API dibangun ulang dengan token baru.
+    if (_lastEnsureLoggedIn != null) {
+      try {
+        await _lastEnsureLoggedIn!();
+      } catch (_) {}
+      for (final url in _lastStreamCandidates?.call(item) ?? const <String>[]) {
+        if (await tryPlayUri(url)) {
+          _finishOk();
+          return;
+        }
+      }
+    }
+
+    // 4. Unduh dulu (Dio, jalur yang sama dengan katalog yang terbukti
+    //    jalan), lalu putar file lokal.
+    if (_lastDownloadLocalFor != null) {
+      try {
+        final path = await _lastDownloadLocalFor!(item);
+        if (path != null && path.isNotEmpty) {
+          await _setSourceFile(path, item);
+          await _player.play();
+          _finishOk();
+          return;
+        }
+      } catch (e) {
+        lastError = e;
+      }
+    }
+
+    // 5. Semua jalur gagal: catat error, jangan diam.
+    isPreparing = false;
+    playbackError = _friendlyPlaybackError(lastError);
+    notifyListeners();
+  }
+
+  /// Ulangi pemutaran track saat ini (tombol "Coba lagi").
+  Future<void> retryCurrent() async {
+    if (_index < 0 || _index >= _queue.length) return;
+    await _playCurrent();
+  }
+
+  /// Pesan error pemutaran yang bisa dibaca manusia (dipakai UI + test).
+  static String friendlyPlaybackError(Object? e) =>
+      _friendlyPlaybackError(e);
+
+  static String _friendlyPlaybackError(Object? e) {
+    final raw = e?.toString() ?? 'error tidak diketahui';
+    final s = raw.toLowerCase();
+    final detail = raw.length > 140 ? '${raw.substring(0, 140)}…' : raw;
+    if (s.contains('timeoutexception') || s.contains('timed out')) {
+      return 'Pemutaran timeout (45 dtk) — koneksi terlalu lambat atau '
+          'server media tidak merespons. Coba lagi, atau unduh track '
+          'dulu.\n($detail)';
+    }
+    if (s.contains('404')) {
+      return 'File audio tidak ditemukan di server (404).';
+    }
+    if (s.contains('401') || s.contains('403')) {
+      return 'Sesi habis / diblokir server (401/403). Tekan "Coba lagi" '
+          '— aplikasi akan login ulang otomatis.\n($detail)';
+    }
+    if (s.contains('socketexception') ||
+        s.contains('failed host lookup') ||
+        s.contains('connection closed') ||
+        s.contains('connection refused')) {
+      return 'Tidak bisa terhubung ke server media. Periksa VPN / '
+          'internet, lalu coba lagi.\n($detail)';
+    }
+    if (s.contains('player exception') ||
+        s.contains('platformexception') ||
+        s.contains('missingpluginexception')) {
+      return 'Pemutar audio gagal disiapkan di HP ini. Coba lagi; kalau '
+          'tetap gagal, tutup aplikasi lalu buka lagi.\n($detail)';
+    }
+    return 'Pemutaran gagal. Coba lagi.\n($detail)';
   }
 
   Future<void> playIndex(
     int index, {
-    required String Function(QueueItem item) streamUrlFor,
+    required List<String> Function(QueueItem item) streamCandidatesFor,
     String? Function(QueueItem item)? localPathFor,
+    Future<String?> Function(QueueItem item)? downloadLocalFor,
+    Future<void> Function()? ensureLoggedIn,
   }) async {
     if (index < 0 || index >= _queue.length) return;
     _index = index;
-    await _playCurrent(streamUrlFor: streamUrlFor, localPathFor: localPathFor);
+    _rememberCallbacks(
+      streamCandidatesFor: streamCandidatesFor,
+      localPathFor: localPathFor,
+      downloadLocalFor: downloadLocalFor,
+      ensureLoggedIn: ensureLoggedIn,
+    );
+    await _playCurrent();
   }
 
   Future<void> next({
-    required String Function(QueueItem item) streamUrlFor,
+    required List<String> Function(QueueItem item) streamCandidatesFor,
     String? Function(QueueItem item)? localPathFor,
+    Future<String?> Function(QueueItem item)? downloadLocalFor,
+    Future<void> Function()? ensureLoggedIn,
   }) async {
     if (_index + 1 < _queue.length) {
       await playIndex(_index + 1,
-          streamUrlFor: streamUrlFor, localPathFor: localPathFor);
+          streamCandidatesFor: streamCandidatesFor,
+          localPathFor: localPathFor,
+          downloadLocalFor: downloadLocalFor,
+          ensureLoggedIn: ensureLoggedIn);
     }
   }
 
   Future<void> previous({
-    required String Function(QueueItem item) streamUrlFor,
+    required List<String> Function(QueueItem item) streamCandidatesFor,
     String? Function(QueueItem item)? localPathFor,
+    Future<String?> Function(QueueItem item)? downloadLocalFor,
+    Future<void> Function()? ensureLoggedIn,
   }) async {
     if (_index > 0) {
       await playIndex(_index - 1,
-          streamUrlFor: streamUrlFor, localPathFor: localPathFor);
+          streamCandidatesFor: streamCandidatesFor,
+          localPathFor: localPathFor,
+          downloadLocalFor: downloadLocalFor,
+          ensureLoggedIn: ensureLoggedIn);
     }
   }
 
   Future<void> togglePlayPause() async {
-    if (_player.playing) {
-      await _player.pause();
-    } else {
-      await _player.play();
+    // Kalau pemutaran terakhir error, tombol play = coba lagi, bukan
+    // diam: player tanpa source tidak bisa di-play.
+    if (playbackError != null) {
+      await retryCurrent();
+      return;
+    }
+    try {
+      if (_player.playing) {
+        await _player.pause();
+      } else {
+        await _player.play();
+      }
+    } catch (e) {
+      playbackError = _friendlyPlaybackError(e);
+      notifyListeners();
     }
   }
 
@@ -220,6 +435,8 @@ class PlayerService extends ChangeNotifier {
     _index = -1;
     _current = null;
     _localPathOverride = null;
+    isPreparing = false;
+    playbackError = null;
     notifyListeners();
   }
 

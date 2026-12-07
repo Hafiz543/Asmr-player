@@ -212,15 +212,7 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
         });
         return;
       }
-      await deps.player.playQueue(
-        items,
-        0,
-        streamUrlFor: (item) => deps.streamUrlFor(
-          item.track.mediaStreamUrl,
-          item.track.hash,
-        ),
-        localPathFor: (item) => localPaths[item.track.hash],
-      );
+      await deps.playItems(items, 0, localPaths: localPaths);
       if (!mounted) return;
       setState(() => _preparing = false);
       await Navigator.of(context).push(
@@ -455,14 +447,10 @@ class _PlaylistDetailPageState extends State<PlaylistDetailPage> {
                     }
                   }
                   if (items.isEmpty || !context.mounted) return;
-                  await deps.player.playQueue(
+                  await deps.playItems(
                     items,
                     idx.clamp(0, items.length - 1),
-                    streamUrlFor: (item) => deps.streamUrlFor(
-                      item.track.mediaStreamUrl,
-                      item.track.hash,
-                    ),
-                    localPathFor: (item) => localPaths[item.track.hash],
+                    localPaths: localPaths,
                   );
                   if (!mounted) return;
                   await Navigator.of(context).push(

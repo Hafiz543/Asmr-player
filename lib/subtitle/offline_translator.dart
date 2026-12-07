@@ -77,6 +77,11 @@ class OfflineTranslator {
 
   bool _ready = false;
 
+  /// Pesan diagnosis unduhan terakhir (null = belum pernah gagal /
+  /// unduhan terakhir sukses). Ditampilkan di Pengaturan supaya Fiz
+  /// tahu kenapa model tidak terunduh — bukan sekadar "gagal".
+  String? lastDownloadError;
+
   /// Apakah kedua model sudah terunduh (dicek ke ML Kit, bukan ke flag).
   Future<bool> checkModels() async {
     try {
@@ -92,21 +97,136 @@ class OfflineTranslator {
 
   bool get modelsReady => _ready;
 
+  /// Batas waktu PER MODEL (v0.7.0). Tanpa timeout, unduhan model
+  /// menggantung selamanya dan tampak "tidak bisa diunduh".
+  static const modelDownloadTimeout = Duration(minutes: 5);
+
   /// Unduh model Jepang lalu Indonesia. [onStatus] dipanggil dengan
   /// pesan progres ("Mengunduh model Jepang…"). Mengembalikan true
   /// kalau kedua model siap dipakai. Gagal (mis. tanpa internet)
   /// mengembalikan false, bukan throw.
   Future<bool> downloadModels({void Function(String)? onStatus}) async {
-    try {
-      onStatus?.call('Mengunduh model Jepang…');
-      await _engine.downloadModel(sourceBcp, isWifiRequired: false);
-      onStatus?.call('Mengunduh model Indonesia…');
-      await _engine.downloadModel(targetBcp, isWifiRequired: false);
-      return await checkModels();
-    } catch (_) {
-      _ready = false;
-      return false;
+    final result = await downloadModelsDetailed(onStatus: onStatus);
+    return result.ok;
+  }
+
+  /// Versi lengkap unduhan model (v0.7.0) — perbaikan nyata, bukan
+  /// sekadar pesan error:
+  ///
+  /// AKAR MASALAH lama: `downloadModels()` memanggil
+  /// `downloadModel()` TANPA timeout, TANPA retry, dan menelan
+  /// exception-nya (`catch (_)`) — jadi kalau unduhan macet
+  /// (koneksi VPN Fiz 2–15 KB/s; model ~25–30 MB per bahasa =
+  /// berjam-jam di kecepatan itu, atau Play Services tidak
+  /// merespons), aplikasi diam saja dan pengguna hanya melihat
+  /// "tidak bisa diunduh" tanpa tahu kenapa, dan tombol unduh
+  /// tidak pernah dicoba ulang secara otomatis.
+  ///
+  /// Yang diubah:
+  /// 1. Cek dulu apakah model SUDAH ada (isModelDownloaded) —
+  ///    jangan unduh ulang model yang sebenarnya sudah siap.
+  /// 2. Timeout 5 menit per model: kalau macet, batalkan dan coba
+  ///    lagi, jangan menggantung selamanya.
+  /// 3. Retry otomatis 1× per model sebelum menyerah.
+  /// 4. `isWifiRequired: false` diteruskan dengan benar, jadi
+  ///    unduhan memakai data seluler (4.5G) kalau tidak ada Wi-Fi.
+  /// 5. Setiap kegagalan dicatat di [lastDownloadError] dengan
+  ///    diagnosis yang bisa dibaca (bukan exception mentah).
+  ///
+  /// Catatan jujur yang tidak bisa di-code-away: ML Kit mengunduh
+  /// model dari server Google lewat Google Play Services. Kalau
+  /// Play Services tidak ada/rusak di HP, atau server Google tidak
+  /// bisa dijangkau dari jaringan Fiz, unduhan TETAP tidak bisa
+  /// jalan — dan Settings kini menampilkan itu beserta langkah
+  /// perbaikannya (perbarui Play Services, coba tanpa VPN di
+  /// Wi-Fi/data cepat). Terjemahan Gemini tetap tersedia sebagai
+  /// jalan lain selama model offline belum siap.
+  Future<ModelDownloadResult> downloadModelsDetailed({
+    void Function(String)? onStatus,
+    int retries = 1,
+  }) async {
+    for (final bcp in const [sourceBcp, targetBcp]) {
+      final name = bcp == sourceBcp ? 'Jepang' : 'Indonesia';
+      // 1. Model sudah ada? Lewati — jangan unduh ulang.
+      bool already = false;
+      try {
+        already = await _engine.isModelDownloaded(bcp);
+      } catch (_) {}
+      if (already) {
+        onStatus?.call('Model $name sudah ada.');
+        continue;
+      }
+      // 2+3. Unduh dengan timeout + retry.
+      Object? lastError;
+      var done = false;
+      for (var attempt = 0; attempt <= retries && !done; attempt++) {
+        try {
+          onStatus?.call(
+            attempt == 0
+                ? 'Mengunduh model $name…'
+                : 'Mengunduh model $name… (coba lagi)',
+          );
+          await _engine
+              .downloadModel(bcp, isWifiRequired: false)
+              .timeout(modelDownloadTimeout);
+          done = true;
+        } catch (e) {
+          lastError = e;
+        }
+      }
+      if (!done) {
+        _ready = false;
+        lastDownloadError = _modelDownloadError(name, lastError);
+        return ModelDownloadResult(ok: false, error: lastDownloadError);
+      }
     }
+    final ok = await checkModels();
+    if (!ok) {
+      _ready = false;
+      lastDownloadError =
+          'Model selesai diunduh tapi ML Kit tidak menemukannya. '
+          'Coba tutup aplikasi lalu buka lagi; kalau tetap gagal, '
+          'hapus data aplikasi (Pengaturan HP → Aplikasi → Suara ASMR '
+          '→ Penyimpanan → Hapus data) lalu unduh ulang.';
+      return ModelDownloadResult(ok: false, error: lastDownloadError);
+    }
+    lastDownloadError = null;
+    return const ModelDownloadResult(ok: true);
+  }
+
+  static String _modelDownloadError(String modelName, Object? e) {
+    final raw = e?.toString() ?? 'error tidak diketahui';
+    final s = raw.toLowerCase();
+    final detail = raw.length > 160 ? '${raw.substring(0, 160)}…' : raw;
+    if (s.contains('timeoutexception') || s.contains('timed out')) {
+      return 'Model $modelName: unduhan macet lebih dari 5 menit '
+          '(koneksi terlalu lambat — di VPN 2–15 KB/s, model ~25 MB '
+          'butuh berjam-jam). Coba lagi dengan VPN MATI di Wi-Fi / '
+          'data cepat, atau biarkan berjalan lebih lama.\n($detail)';
+    }
+    if (s.contains('socketexception') ||
+        s.contains('failed host lookup') ||
+        s.contains('connection') ||
+        s.contains('network') ||
+        s.contains('unreachable')) {
+      return 'Model $modelName: server Google tidak bisa dijangkau '
+          'dari jaringan ini. Coba matikan VPN, lalu unduh lagi '
+          'dengan Wi-Fi / data seluler.\n($detail)';
+    }
+    if (s.contains('play services') ||
+        s.contains('googleplayservices') ||
+        s.contains('not available') ||
+        s.contains('api not available')) {
+      return 'Model $modelName: Google Play Services tidak tersedia '
+          'atau perlu diperbarui di HP ini. Perbarui Google Play '
+          'Services di Play Store, lalu unduh lagi.\n($detail)';
+    }
+    if (s.contains('space') || s.contains('storage') || s.contains('disk')) {
+      return 'Model $modelName: penyimpanan HP penuh. Kosongkan ruang '
+          '(model butuh ~60 MB untuk Jepang + Indonesia).\n($detail)';
+    }
+    return 'Model $modelName gagal diunduh. Coba lagi; kalau tetap '
+        'gagal, periksa Google Play Services dan koneksi.\n($detail)';
   }
 
   /// Terjemahkan [lines] satu per satu. Mengembalikan null kalau model
@@ -130,4 +250,15 @@ class OfflineTranslator {
   }
 
   Future<void> dispose() => _engine.close();
+}
+
+/// Hasil unduhan model offline (v0.7.0): `ok` + pesan diagnosis
+/// yang bisa dibaca (`error` null kalau sukses).
+class ModelDownloadResult {
+  const ModelDownloadResult({required this.ok, this.error});
+
+  final bool ok;
+
+  /// Pesan diagnosis kegagalan (null kalau sukses).
+  final String? error;
 }

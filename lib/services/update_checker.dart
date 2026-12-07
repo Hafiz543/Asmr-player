@@ -8,8 +8,8 @@ import 'package:dio/dio.dart';
 /// Sengaja pakai konstanta, bukan package_info_plus: lebih sederhana,
 /// deterministik di test, dan tidak menambah dependensi plugin native.
 /// Kalau pubspec di-bump, ubah juga dua konstanta ini.
-const String kAppVersion = '0.6.0';
-const int kAppBuildNumber = 6;
+const String kAppVersion = '0.7.0';
+const int kAppBuildNumber = 7;
 
 /// Versi semantik x.y.z (+ build). Parsing toleran: "v0.2.0", "0.2.0",
 /// "0.2" (patch dianggap 0).

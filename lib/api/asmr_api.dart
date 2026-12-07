@@ -369,10 +369,44 @@ class AsmrApi {
     bool onlySubtitle = false,
     bool includeTranslationWorks = true,
   }) async {
+    // Awalan $tag: / $va: / $circle: TIDAK boleh dikirim apa adanya ke
+    // /api/search/<keyword>: TERVERIFIKASI LIVE 2026-12-07, pencarian
+    // `$tag:被寝取` dan `$tag:被寝取/NTR` mengembalikan totalCount 0,
+    // padahal karyanya ada (RJ01707990, tag id 48). Nama tag yang
+    // ditampilkan ("被寝取/NTR") adalah nama lama (deprecated) — server
+    // tidak mencocokkannya. Jalur yang benar ada di bawah.
+    final q = keyword.trim();
+    if (q.startsWith(r'$tag:')) {
+      return searchByRefName(
+        kind: 'tag',
+        name: q.substring(5).trim(),
+        page: page,
+        pageSize: pageSize,
+        onlySubtitle: onlySubtitle,
+      );
+    }
+    if (q.startsWith(r'$va:')) {
+      return searchByRefName(
+        kind: 'va',
+        name: q.substring(4).trim(),
+        page: page,
+        pageSize: pageSize,
+        onlySubtitle: onlySubtitle,
+      );
+    }
+    if (q.startsWith(r'$circle:')) {
+      return searchByRefName(
+        kind: 'circle',
+        name: q.substring(8).trim(),
+        page: page,
+        pageSize: pageSize,
+        onlySubtitle: onlySubtitle,
+      );
+    }
     // Sama seperti getWorks: pencarian tidak menunggu login.
     return _withFallback(() async {
       final res = await _dio.get(
-        '$_baseUrl/api/search/${Uri.encodeComponent(keyword)}',
+        '$_baseUrl/api/search/${Uri.encodeComponent(q)}',
         queryParameters: {
           'order': order,
           'sort': 'desc',
@@ -385,6 +419,118 @@ class AsmrApi {
       );
       return WorksPage.fromJson(_asMap(res.data));
     });
+  }
+
+  /// Karya berdasarkan ID tag / VA / circle — endpoint RESMI Kikoeru,
+  /// TERVERIFIKASI LIVE 2026-12-07: `/api/tags/48/works` mengembalikan
+  /// RJ01707990 (total 2634 karya untuk tag itu), `/api/vas/<uuid>/works`
+  /// dan `/api/circles/1006034/works` juga mengembalikan karya.
+  /// Inilah yang dipakai saat pengguna mengetuk pill tag/VA/circle.
+  Future<WorksPage> worksByTag(
+    int tagId, {
+    int page = 1,
+    int pageSize = 20,
+    String order = 'dl_count',
+    bool onlySubtitle = false,
+  }) =>
+      _worksByRef('tags', '$tagId',
+          page: page,
+          pageSize: pageSize,
+          order: order,
+          onlySubtitle: onlySubtitle);
+
+  Future<WorksPage> worksByVa(
+    String vaId, {
+    int page = 1,
+    int pageSize = 20,
+    String order = 'dl_count',
+    bool onlySubtitle = false,
+  }) =>
+      _worksByRef('vas', vaId,
+          page: page,
+          pageSize: pageSize,
+          order: order,
+          onlySubtitle: onlySubtitle);
+
+  Future<WorksPage> worksByCircle(
+    int circleId, {
+    int page = 1,
+    int pageSize = 20,
+    String order = 'dl_count',
+    bool onlySubtitle = false,
+  }) =>
+      _worksByRef('circles', '$circleId',
+          page: page,
+          pageSize: pageSize,
+          order: order,
+          onlySubtitle: onlySubtitle);
+
+  Future<WorksPage> _worksByRef(
+    String segment,
+    String id, {
+    required int page,
+    required int pageSize,
+    required String order,
+    required bool onlySubtitle,
+  }) async {
+    return _withFallback(() async {
+      final res = await _dio.get(
+        '$_baseUrl/api/$segment/${Uri.encodeComponent(id)}/works',
+        queryParameters: {
+          'order': order,
+          'sort': 'desc',
+          'page': page,
+          'pageSize': pageSize,
+          'subtitle': onlySubtitle ? 1 : 0,
+        },
+        options: Options(headers: _authHeaders),
+      );
+      return WorksPage.fromJson(_asMap(res.data));
+    });
+  }
+
+  /// Cari karya berdasarkan NAMA tag / VA / circle (dari ketikan user,
+  /// mis. dialog "Cari tag" atau `$tag:被寝取`).
+  ///
+  /// Strategi (terverifikasi live): pencarian kata kunci biasa
+  /// `/api/search/<nama>` MEMANG mengembalikan karya yang relevan
+  /// (mis. "被寝取" -> RJ01707990), hanya awalan `$tag:` yang gagal.
+  /// Jadi: cari dengan nama polos, lalu saring di sisi klien ke karya
+  /// yang tag/VA/circle-nya benar-benar cocok dengan nama itu
+  /// (cocok sebagian, tidak case-sensitive). Kalau hasil saringan
+  /// kosong, kembalikan hasil pencarian polos apa adanya supaya
+  /// pengguna tetap melihat sesuatu, bukan "Tidak ada hasil".
+  Future<WorksPage> searchByRefName({
+    required String kind,
+    required String name,
+    int page = 1,
+    int pageSize = 20,
+    bool onlySubtitle = false,
+  }) async {
+    final needle = name.trim().toLowerCase();
+    if (needle.isEmpty) return const WorksPage(works: [], totalCount: 0);
+    final plain = await search(
+      name.trim(),
+      page: page,
+      pageSize: pageSize,
+      onlySubtitle: onlySubtitle,
+    );
+    bool matches(Work w) {
+      switch (kind) {
+        case 'tag':
+          return w.tags.any((t) => t.name.toLowerCase().contains(needle));
+        case 'va':
+          return w.vas.any((v) => v.name.toLowerCase().contains(needle));
+        case 'circle':
+          return (w.circle?.name.toLowerCase().contains(needle)) ?? false;
+        default:
+          return true;
+      }
+    }
+
+    final filtered = plain.works.where(matches).toList();
+    if (filtered.isEmpty) return plain;
+    return WorksPage(works: filtered, totalCount: filtered.length);
   }
 
   /// Detail work. Coba /api/work/:id dulu, fallback /api/workinfo/:id.

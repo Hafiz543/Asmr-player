@@ -1,7 +1,1 @@
-{
-    "apk_artifact_name": "asmr-player-release-apk",
-    "build": 6,
-    "changelog": "Katalog tanpa VPN: fallback otomatis ke-4 host api.asmr-* kalau satu gagal, + proxy Cloudflare Worker sendiri (deploy dari folder proxy/, tempel URL-nya di Setelan) supaya katalog, streaming, dan unduhan jalan tanpa VPN dari nol.",
-    "repo": "Hafiz543/asmr-player",
-    "version": "0.6.0"
-}
+{"apk_artifact_name":"asmr-player-release-apk","build":7,"changelog":"Perbaiki 6 laporan dari HP Fiz: (1) cover dimuat lebih cepat — cache disk kunci stabil per cover + preload baris pertama; (2) ketuk tag/VA/circle kini memakai endpoint ID sehingga hasil muncul, dan pencarian $tag:/$va:/$circle: yang diketik juga diperbaiki; (3) unduhan model offline diperbaiki — timeout 5 menit/model, retry otomatis, tidak unduh ulang model yang sudah ada, dan alasan gagal ditampilkan; (4) judul track bisa diterjemahkan ke Indonesia (nyala secara default, judul asli tetap tampil di bawahnya); (5) menu utama kini bottom navigation ala ArchiveTune (Katalog, Favorit, Playlist, Riwayat, Unduhan); (6) pemutaran diperbaiki sampai bunyi — init audio ditunggu dulu sebelum player dibuat, lalu ada jalur stream ganda, login ulang otomatis, dan unduh-dulu-lalu-putar kalau streaming gagal, plus pesan error dan tombol Coba lagi; full player bisa digeser ke bawah untuk menutup.","repo":"Hafiz543/asmr-player","version":"0.7.0"}

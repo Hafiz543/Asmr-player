@@ -36,6 +36,11 @@ class _DetailPageState extends State<DetailPage> {
   String? _downloadStatus;
   Timer? _statusTimer;
 
+  /// Judul track terjemahan (hash -> judul Indonesia, v0.7.0).
+  /// Diisi sekali setelah track dimuat; judul asli tetap ditampilkan
+  /// sebagai sub-baris di bawahnya.
+  final Map<String, String> _translatedTitles = {};
+
   AppDeps get deps => widget.deps;
   Work get work => widget.work;
 
@@ -65,6 +70,7 @@ class _DetailPageState extends State<DetailPage> {
         _loading = false;
       });
       await _refreshDownloaded();
+      await _translateTitles();
     } on DioException catch (e) {
       if (!mounted) return;
       setState(() {
@@ -89,6 +95,33 @@ class _DetailPageState extends State<DetailPage> {
       map[t.hash] = await deps.downloads.isDownloaded(work, t);
     }
     if (mounted) setState(() => _downloaded.addAll(map));
+  }
+
+  /// Terjemahkan judul track ke Indonesia (v0.7.0, sekali per halaman,
+  /// hasilnya di-cache di AppDeps). Judul yang tidak mengandung huruf
+  /// Jepang/Cina tidak diterjemahkan. Kalau mesin tidak siap
+  /// (model offline belum diunduh & tanpa kunci Gemini), judul tetap
+  /// Jepang — halaman tidak pernah gagal karena ini.
+  Future<void> _translateTitles() async {
+    if (!deps.store.translateTrackTitles) return;
+    final audios = _audios;
+    if (audios.isEmpty) return;
+    try {
+      final translated = await deps.translateTrackTitles(
+        audios.map((a) => a.title).toList(),
+      );
+      if (!mounted) return;
+      final map = <String, String>{};
+      for (final a in audios) {
+        final t = translated[a.title];
+        if (t != null && t.isNotEmpty && t != a.title) {
+          map[a.hash] = t;
+        }
+      }
+      if (map.isNotEmpty) setState(() => _translatedTitles.addAll(map));
+    } catch (_) {
+      // Terjemahan judul gagal: tampilkan judul asli saja.
+    }
   }
 
   List<TrackNode> get _audios => _roots.expand((r) => r.allAudio).toList();
@@ -136,13 +169,7 @@ class _DetailPageState extends State<DetailPage> {
         localPaths[t.hash] = file.path;
       }
     }
-    await deps.player.playQueue(
-      items,
-      index,
-      streamUrlFor: (item) =>
-          deps.streamUrlFor(item.track.mediaStreamUrl, item.track.hash),
-      localPathFor: (item) => localPaths[item.track.hash],
-    );
+    await deps.playItems(items, index, localPaths: localPaths);
     await deps.player.seek(Duration(milliseconds: entry.positionMs));
     if (!mounted) return;
     await Navigator.of(context).push(
@@ -199,15 +226,7 @@ class _DetailPageState extends State<DetailPage> {
         localPaths[t.hash] = file.path;
       }
     }
-    await deps.player.playQueue(
-      items,
-      index,
-      streamUrlFor: (item) => deps.streamUrlFor(
-        item.track.mediaStreamUrl,
-        item.track.hash,
-      ),
-      localPathFor: (item) => localPaths[item.track.hash],
-    );
+    await deps.playItems(items, index, localPaths: localPaths);
     if (!mounted) return;
     await Navigator.of(context).push(
       MaterialPageRoute(builder: (_) => PlayerPage(deps: deps, work: work)),
@@ -930,8 +949,10 @@ class _DetailPageState extends State<DetailPage> {
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
+                              // v0.7.0: judul terjemahan jadi judul utama;
+                              // judul asli Jepang tampil kecil di bawahnya.
                               Text(
-                                node.title,
+                                _translatedTitles[node.hash] ?? node.title,
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: bodyStyle(
@@ -939,6 +960,16 @@ class _DetailPageState extends State<DetailPage> {
                                   weight: FontWeight.w500,
                                 ),
                               ),
+                              if (_translatedTitles[node.hash] != null)
+                                Text(
+                                  node.title,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: bodyStyle(
+                                    size: 11,
+                                    color: WebColors.dim,
+                                  ),
+                                ),
                               Row(
                                 children: [
                                   if (downloaded)

@@ -3,6 +3,77 @@
 Pemutar ASMR online pribadi (Flutter) untuk asmr.one (Kikoeru), dengan
 subtitle terjemahan Jepang → Indonesia.
 
+## Fitur v0.7.0 (baru di v0.7.0, dari v0.6.0) — perbaikan 6 laporan HP
+
+Fiz mengetes v0.5 di Infinix GT 30 Pro (VPN nyala) dan melaporkan 6
+masalah. Semuanya diperbaiki di v0.7.0; akar masalahnya ditemukan lewat
+uji live API + baca kode, bukan ditebak.
+
+- **(1) Cover lambat / tidak muncul** — `coverImage` dan kartu grid /
+  populer kini memakai `CachedNetworkImage` dengan `cacheKey` stabil
+  `cover/<id>` (bukan URL lengkap, supaya cache tetap terpakai walau
+  host API berpindah karena fallback/proxy), `memCacheWidth` sesuai
+  ukuran tampil, indikator progres saat memuat, dan preload 8 cover
+  pertama setelah halaman katalog dimuat. Catatan jujur: di VPN 14
+  KB/s, cover ~200 KB tetap butuh belasan detik — itu kecepatan
+  jaringan, bukan bug; spinner kini menunjukkan prosesnya.
+- **(2) Ketuk tag/VA/circle + pencarian `$tag:`/`$va:`** — AKAR
+  MASALAH: API `/api/search/$tag:被寝取/NTR` mengembalikan
+  `{"works":[],"totalCount":0}` (terverifikasi live 2026-12-07),
+  sedangkan endpoint ID `/api/tags/48/works` mengembalikan 2634 karya
+  (termasuk RJ01707990). Sekarang ketuk pill tag/VA/circle memakai
+  endpoint ID (`worksByTag` / `worksByVa` / `worksByCircle` di
+  `AsmrApi`, diminta lewat `catalogRefRequest` di `AppDeps`).
+  Pencarian yang diketik `$tag:xxx` / `$va:xxx` / `$circle:xxx` tidak
+  lagi dikirim apa adanya — `search()` memecahnya jadi pencarian nama
+  biasa + filter sisi klien (cocokkan nama tag/VA/circle), dengan
+  fallback ke hasil pencarian tanpa filter kalau filternya kosong.
+  Filter "Bersubtitle saja" terbukti BUKAN penyebabnya (diuji dengan
+  subtitle=0 dan 1).
+- **(3) Unduhan model offline (ML Kit)** — AKAR MASALAH lama:
+  `downloadModels()` tanpa timeout, tanpa retry, dan menelan
+  exception (`catch (_)`) — unduhan yang macet tampak "tidak bisa"
+  tanpa alasan. Sekarang: cek dulu model yang sudah ada (jangan unduh
+  ulang), timeout 5 menit per model, retry otomatis 1×, dan
+  `lastDownloadError` berisi diagnosis yang bisa dibaca (timeout →
+  saran VPN mati + koneksi cepat; server Google tak terjangkau → coba
+  tanpa VPN; Play Services bermasalah → perbarui Play Services;
+  penyimpanan penuh). Ditampilkan di Pengaturan + SnackBar.
+  Catatan jujur: model diunduh dari server Google lewat Play Services;
+  kalau Play Services rusak / Google diblokir total di jaringan itu,
+  tidak ada kode yang bisa memaksanya — Gemini tetap jadi jalan lain.
+- **(4) Judul track diterjemahkan** — opsi baru "Terjemahkan judul
+  track" di Pengaturan (default NYALA, ikut backup JSON). Judul
+  diterjemahkan lewat mesin yang sama dengan subtitle (Gemini kalau ada
+  kunci, kalau tidak ML Kit offline kalau modelnya siap), di-cache per
+  teks di `translationCache` (sekali saja), tampil sebagai judul utama
+  di halaman detail + full player, dengan judul asli Jepang sebagai
+  sub-baris kecil di bawahnya. Kode RJ / ekstensi file tidak
+  diterjemahkan.
+- **(5) Menu utama ala ArchiveTune** — bar pill atas diganti Material
+  3 `NavigationBar` bawah (Katalog, Favorit, Playlist, Riwayat,
+  Unduhan); Setelan dari drawer / ikon ⚙. Mini player tetap mengambang
+  DI ATAS bottom nav. Header biru Kikoeru + drawer tidak berubah.
+- **(6) Pemutaran tidak bunyi + geser ke bawah** — AKAR MASALAH:
+  `main()` v0.3–v0.5 menjalankan `JustAudioBackground.init()`
+  fire-and-forget lalu langsung membuat `AudioPlayer()`; padahal init
+  menukar platform ke plugin background, jadi player yang dibuat
+  sebelum penukaran selesai terikat ke platform yang salah. Ditambah
+  `_playCurrent` lama mencoba SATU URL tanpa try/catch — gagal = diam
+  di 0:00. URL stream sendiri SEHAT (terverifikasi live: `mediaStreamUrl`
+  CDN HTTP 200 audio/mpeg + Range 206; URL API 302 ke CDN dengan
+  `?verify=...`). Perbaikan: `main()` menunggu init dengan timeout
+  keras 5 detik sebelum membuat player; `PlayerService` kini mencoba
+  berurutan: file lokal → kandidat stream (CDN langsung, lalu URL API)
+  → login guest ulang + ulangi kandidat → unduh-dulu-lalu-putar;
+  kalau semua gagal, `playbackError` tampil dengan alasan + tombol
+  "Coba lagi" (tombol play saat error = retry). Semua pemanggil
+  memakai `AppDeps.playItems` / `playNext` / `playPrevious` supaya
+  tidak ada jalur lama yang tertinggal. Full player bisa ditutup
+  dengan menggeser ke bawah (>120px dari posisi paling atas, ala
+  ArchiveTune) selain tombol chevron; tidak mengganggu slider seek
+  maupun scroll daftar cue.
+
 ## Fitur v0.6.0 (baru di v0.6.0, dari v0.5.0) — katalog tanpa VPN
 
 > Fiz menyetujui ("Boleh", 2026-12-07): APK harus bisa memuat katalog

@@ -35,16 +35,29 @@ import 'ui/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Audio background: fire-and-forget. Pemutaran baru dipakai setelah
-  // user mengetuk track; kalau init gagal, error ditelan dan pemutaran
-  // lokal tetap dicoba.
-  unawaited(
-    JustAudioBackground.init(
+  // Audio background v0.7.0 — PERBAIKAN AKAR MASALAH PEMUTARAN:
+  // `JustAudioBackground.init()` MENUKAR `JustAudioPlatform.instance`
+  // ke plugin background. Player (`AudioPlayer`) yang dibuat SEBELUM
+  // penukaran itu selesai terikat ke platform yang salah — itulah
+  // kenapa track terpilih tapi tidak pernah bunyi (0:00/0:00, tombol
+  // play mati) di v0.3–v0.5, padahal URL stream-nya sehat. Dokumen
+  // just_audio_background mewajibkan init SELESAI dulu baru membuat
+  // player. Di v0.1/v0.2 init di-await tanpa batas dan splash nyangkut
+  // kalau init menggantung — di sini di-await dengan TIMEOUT KERAS
+  // 5 detik: kalau init selesai, player dibuat di platform background
+  // (benar); kalau timeout/gagal, aplikasi tetap jalan dan player
+  // dibuat biasa (bunyi tetap jalan, hanya notifikasi background
+  // yang mungkin tidak muncul). Tidak ada lagi jalan buntu.
+  try {
+    await JustAudioBackground.init(
       androidNotificationChannelId: 'com.fiz.asmrplayer.channel.audio',
       androidNotificationChannelName: 'Pemutar ASMR',
       androidNotificationOngoing: true,
-    ).catchError((_) {}),
-  );
+    ).timeout(const Duration(seconds: 5));
+  } catch (_) {
+    // Init audio gagal/timeout: pemutaran tetap dicoba dengan player
+    // biasa (tanpa background). Bukan alasan untuk nyangkut di splash.
+  }
   // Font Sora: fire-and-forget + timeout keras 2 detik (juga di dalam
   // loadSoraFonts). Kalau gagal/lambat, aplikasi jalan dengan font
   // sistem dan font Sora dipakai begitu selesai dimuat.

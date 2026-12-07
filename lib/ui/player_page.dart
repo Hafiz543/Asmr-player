@@ -238,6 +238,16 @@ class _PlayerPageState extends State<PlayerPage> {
   int _lastActiveIndex = -1;
   String? _lastMiniLine;
 
+  /// Judul track terjemahan (v0.7.0) — judul asli tampil di bawahnya.
+  String? _translatedTrackTitle;
+
+  /// Geser ke bawah untuk menutup (v0.7.0, ala ArchiveTune).
+  /// Listener pointer (bukan GestureDetector) supaya tidak berebut
+  /// dengan scroll: akumulasi gerakan ke bawah, dan kalau halaman
+  /// sudah di posisi paling atas + geseran > 120px, halaman ditutup.
+  final _bodyScrollController = ScrollController();
+  double _dragDownDy = 0;
+
   // Panel potong audio.
   bool _trimOpen = false;
   Duration _trimStart = Duration.zero;
@@ -262,6 +272,7 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   void dispose() {
     _cueScrollController.dispose();
+    _bodyScrollController.dispose();
     _trimStartController.dispose();
     _trimEndController.dispose();
     _saveHistoryEntry();
@@ -289,14 +300,6 @@ class _PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  String _streamUrlFor(QueueItem item) {
-    try {
-      return deps.streamUrlFor(item.track.mediaStreamUrl, item.track.hash);
-    } catch (_) {
-      return '';
-    }
-  }
-
   Future<void> _maybeLoadSubtitle() async {
     final current = deps.player.current;
     if (current == null) return;
@@ -304,6 +307,22 @@ class _PlayerPageState extends State<PlayerPage> {
     if (idx == _loadedForIndex && _lines.isNotEmpty) return;
     _loadedForIndex = idx;
     _lastActiveIndex = -1;
+    // v0.7.0: terjemahkan judul track (di-cache di AppDeps) — jalan
+    // paralel dengan pemuatan subtitle, gagalnya tidak mengganggu.
+    _translatedTrackTitle = null;
+    if (deps.store.translateTrackTitles) {
+      unawaited(
+        deps
+            .translateTrackTitles([current.track.title])
+            .then((map) {
+              final t = map[current.track.title];
+              if (mounted && t != null && t.isNotEmpty && t != current.track.title) {
+                setState(() => _translatedTrackTitle = t);
+              }
+            })
+            .catchError((_) {}),
+      );
+    }
     setState(() {
       _subtitleLoading = true;
       _subtitleError = null;
@@ -467,14 +486,14 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Future<void> _next() async {
     _saveHistoryEntry();
-    await deps.player.next(streamUrlFor: _streamUrlFor);
+    await deps.playNext();
     _loadedForIndex = -1;
     await _maybeLoadSubtitle();
   }
 
   Future<void> _previous() async {
     _saveHistoryEntry();
-    await deps.player.previous(streamUrlFor: _streamUrlFor);
+    await deps.playPrevious();
     _loadedForIndex = -1;
     await _maybeLoadSubtitle();
   }
@@ -778,9 +797,29 @@ class _PlayerPageState extends State<PlayerPage> {
     final queue = player.queue;
     final scale = deps.store.subtitleScale;
     final hasSegment = player.hasSegment;
-    return SingleChildScrollView(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-      child: Center(
+    // v0.7.0 geser ke bawah untuk menutup (ala ArchiveTune): Listener
+    // pointer melacak gerakan ke bawah; kalau halaman sudah di posisi
+    // paling atas dan geseran > 120px saat jari diangkat, pop.
+    // Tidak mengganggu slider seek (di bawah, gerakannya horizontal)
+    // maupun scroll daftar cue (punya controller sendiri).
+    return Listener(
+      onPointerDown: (_) => _dragDownDy = 0,
+      onPointerMove: (e) {
+        if (e.delta.dy > 0) _dragDownDy += e.delta.dy;
+        if (e.delta.dy < 0) _dragDownDy = 0;
+      },
+      onPointerUp: (_) {
+        if (_dragDownDy > 120 &&
+            _bodyScrollController.hasClients &&
+            _bodyScrollController.offset <= 0) {
+          Navigator.of(context).pop();
+        }
+        _dragDownDy = 0;
+      },
+      child: SingleChildScrollView(
+        controller: _bodyScrollController,
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+        child: Center(
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 640),
           child: Column(
@@ -816,6 +855,10 @@ class _PlayerPageState extends State<PlayerPage> {
                     borderRadius: BorderRadius.circular(24),
                     child: CachedNetworkImage(
                       imageUrl: deps.api.coverUrl(current.work.idPadded),
+                      cacheKey: coverCacheKeyForUrl(
+                        deps.api.coverUrl(current.work.idPadded),
+                      ),
+                      memCacheWidth: 640,
                       fit: BoxFit.cover,
                       placeholder: (context, _) => Container(
                         color: WebColors.surface2,
@@ -838,10 +881,20 @@ class _PlayerPageState extends State<PlayerPage> {
               ),
               const SizedBox(height: 16),
               Text(
-                current.track.title,
+                // v0.7.0: judul terjemahan jadi judul utama; judul asli
+                // Jepang tampil kecil di bawahnya.
+                _translatedTrackTitle ?? current.track.title,
                 textAlign: TextAlign.center,
                 style: soraStyle(size: 18, weight: FontWeight.bold),
               ),
+              if (_translatedTrackTitle != null)
+                Text(
+                  current.track.title,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: bodyStyle(size: 12, color: WebColors.dim),
+                ),
               Text(
                 current.work.title,
                 textAlign: TextAlign.center,
@@ -855,6 +908,68 @@ class _PlayerPageState extends State<PlayerPage> {
               _buildSeek(position, duration, hasSegment),
               const SizedBox(height: 8),
               _buildTransport(),
+              // v0.7.0: kalau pemutaran gagal total, tampilkan alasan +
+              // tombol "Coba lagi" — jangan pernah diam di 0:00 lagi.
+              if (player.playbackError != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFFDECEA),
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFF5C6CB)),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        player.playbackError!,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          color: Color(0xFF7A1F1F),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          FilledButton.icon(
+                            style: FilledButton.styleFrom(
+                              backgroundColor: WebColors.accent,
+                              foregroundColor: Colors.white,
+                            ),
+                            onPressed: () => player.retryCurrent(),
+                            icon: const Icon(Icons.refresh, size: 18),
+                            label: const Text('Coba lagi'),
+                          ),
+                          const SizedBox(width: 8),
+                          TextButton(
+                            onPressed: () => player.clearPlaybackError(),
+                            child: const Text('Tutup'),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+              if (player.isPreparing && player.playbackError == null) ...[
+                const SizedBox(height: 12),
+                const Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    SizedBox(width: 8),
+                    Text(
+                      'Menyiapkan audio…',
+                      style: TextStyle(color: WebColors.dim, fontSize: 13),
+                    ),
+                  ],
+                ),
+              ],
               const SizedBox(height: 16),
               _buildActionPills(duration),
               const SizedBox(height: 16),
@@ -879,6 +994,7 @@ class _PlayerPageState extends State<PlayerPage> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

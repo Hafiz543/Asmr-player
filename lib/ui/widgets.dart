@@ -12,18 +12,50 @@ import 'lang.dart';
 import 'theme.dart';
 
 /// Cover persegi dengan placeholder abu-abu + ikon saat gagal.
+///
+/// v0.7.0 (cover lambat/tidak muncul):
+/// - `cacheKey` stabil dari ID cover (segmen terakhir URL), BUKAN URL
+///   lengkap: host API bisa berpindah (fallback/proxy) dan URL yang
+///   berubah membuat cache lama tidak terpakai lagi — dengan kunci
+///   stabil, cover yang sudah diunduh sekali tetap dipakai.
+/// - `memCacheWidth`: gambar di-decode seukuran tampilannya saja
+///   (bukan full-size), jadi grid 20 cover tidak makan RAM dan
+///   tampil lebih cepat.
+/// - `progressIndicatorBuilder`: spinner kecil + shimmer abu-abu
+///   selama memuat, supaya pengguna melihat prosesnya (bukan kotak
+///   kosong) — penting di VPN lambat (14 KB/s di HP Fiz: cover ~200 KB
+///   butuh belasan detik, dan itu normal, bukan rusak).
 Widget coverImage(
   String url, {
   double size = 48,
   double radius = 8,
 }) {
+  final key = _coverCacheKey(url);
   return ClipRRect(
     borderRadius: BorderRadius.circular(radius),
     child: CachedNetworkImage(
       imageUrl: url,
+      cacheKey: key,
+      memCacheWidth: (size * 2).round().clamp(48, 1200),
       width: size,
       height: size,
       fit: BoxFit.cover,
+      progressIndicatorBuilder: (context, _, progress) => Container(
+        width: size,
+        height: size,
+        color: WebColors.surface2,
+        child: Center(
+          child: SizedBox(
+            width: 24,
+            height: 24,
+            child: CircularProgressIndicator(
+              strokeWidth: 2.5,
+              color: WebColors.accent,
+              value: progress.progress,
+            ),
+          ),
+        ),
+      ),
       placeholder: (context, _) => Container(
         width: size,
         height: size,
@@ -38,6 +70,38 @@ Widget coverImage(
       ),
     ),
   );
+}
+
+/// Kunci cache cover yang stabil: `cover/<id>` dari segmen terakhir
+/// URL (`/api/cover/1707990` -> `cover/1707990`). Dipakai juga di test.
+String coverCacheKeyForUrl(String url) => _coverCacheKey(url);
+
+String _coverCacheKey(String url) {
+  try {
+    final uri = Uri.parse(url);
+    final last = uri.pathSegments.isNotEmpty ? uri.pathSegments.last : '';
+    if (last.isNotEmpty) return 'cover/$last';
+  } catch (_) {}
+  return url;
+}
+
+/// Unduh cover di latar belakang supaya sudah ada di cache saat
+/// kartunya tampil (dipanggil katalog setelah halaman dimuat).
+Future<void> precacheCovers(
+  BuildContext context,
+  List<String> urls,
+) async {
+  for (final url in urls.take(12)) {
+    if (!context.mounted) return;
+    try {
+      await precacheImage(
+        CachedNetworkImageProvider(url, cacheKey: _coverCacheKey(url)),
+        context,
+      );
+    } catch (_) {
+      // Satu cover gagal di-preload: lanjut ke berikutnya.
+    }
+  }
 }
 
 /// URL halaman karya di DLsite (pola resmi: product_id=RJxxxxxxxx).
@@ -113,9 +177,21 @@ Widget ratingStars(Work work, {double size = 13}) {
 }
 
 /// Pill tag abu-abu muda ala asmr.one. Ketuk = cari tag itu.
+///
+/// v0.7.0: memakai endpoint ID `/api/tags/:id/works` (terverifikasi
+/// mengembalikan hasil), BUKAN pencarian nama `$tag:xxx` yang
+/// mengembalikan 0 hasil di API ini. Kalau ID tidak bisa dibaca,
+/// jatuh ke pencarian nama (yang kini disaring sisi klien).
 Widget tagPill(BuildContext context, AppDeps deps, NamedRef tag) =>
     GestureDetector(
-      onTap: () => deps.requestCatalogSearch('\$tag:${tag.name}'),
+      onTap: () {
+        final id = int.tryParse(tag.id);
+        if (id != null && id > 0) {
+          deps.requestCatalogByTag(id, tag.name);
+        } else {
+          deps.requestCatalogSearch('\$tag:${tag.name}');
+        }
+      },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
@@ -133,9 +209,18 @@ Widget tagPill(BuildContext context, AppDeps deps, NamedRef tag) =>
 
 /// Pill VA ala asmr.one: hijau untuk VA pertama, oranye untuk sisanya.
 /// Ketuk = cari VA itu.
+///
+/// v0.7.0: memakai endpoint ID `/api/vas/:id/works` (terverifikasi),
+/// bukan pencarian nama `$va:xxx` (0 hasil).
 Widget vaPill(BuildContext context, AppDeps deps, NamedRef va, int index) =>
     GestureDetector(
-      onTap: () => deps.requestCatalogSearch('\$va:${va.name}'),
+      onTap: () {
+        if (va.id.isNotEmpty) {
+          deps.requestCatalogByVa(va.id, va.name);
+        } else {
+          deps.requestCatalogSearch('\$va:${va.name}');
+        }
+      },
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
         decoration: BoxDecoration(
@@ -396,6 +481,10 @@ class WorkCard extends StatelessWidget {
                   borderRadius: BorderRadius.circular(8),
                   child: CachedNetworkImage(
                     imageUrl: deps.api.coverUrl(work.idPadded),
+                    cacheKey: coverCacheKeyForUrl(
+                      deps.api.coverUrl(work.idPadded),
+                    ),
+                    memCacheWidth: 480,
                     fit: BoxFit.cover,
                     width: double.infinity,
                     height: double.infinity,
@@ -768,6 +857,10 @@ class PopularWorkCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(8),
                     child: CachedNetworkImage(
                       imageUrl: deps.api.coverUrl(work.idPadded),
+                      cacheKey: coverCacheKeyForUrl(
+                        deps.api.coverUrl(work.idPadded),
+                      ),
+                      memCacheWidth: 480,
                       fit: BoxFit.cover,
                       width: double.infinity,
                       height: double.infinity,

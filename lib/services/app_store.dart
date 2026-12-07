@@ -94,6 +94,15 @@ class AppStore extends ChangeNotifier {
   bool get onlySubtitle => _prefs.getBool('only_subtitle') ?? false;
   Future<void> setOnlySubtitle(bool v) => _prefs.setBool('only_subtitle', v);
 
+  /// Terjemahkan judul track ke Bahasa Indonesia (v0.7.0).
+  /// Default NYALA: judul Jepang diterjemahkan lewat mesin yang sama
+  /// dengan subtitle (Gemini kalau ada kunci, kalau tidak ML Kit
+  /// offline kalau modelnya siap), dan hasilnya di-cache per track.
+  bool get translateTrackTitles =>
+      _prefs.getBool('translate_track_titles') ?? true;
+  Future<void> setTranslateTrackTitles(bool v) =>
+      _prefs.setBool('translate_track_titles', v);
+
   /// Bahasa UI (pemilih "Lang" ala asmr.one): 'id' (default),
   /// 'en', 'zh', 'ja'. Perubahan memicu notifyListeners supaya
   /// Beranda langsung me-render ulang labelnya.
@@ -365,6 +374,7 @@ class AppStore extends ChangeNotifier {
           'geminiKey': geminiKey,
           'translationMode': translationMode,
           'translateEnabled': translateEnabled,
+          'translateTrackTitles': translateTrackTitles,
           'onlySubtitle': onlySubtitle,
           'subtitleScale': subtitleScale,
           'subtitleOffsetMs': subtitleOffsetMs,
@@ -493,6 +503,12 @@ class AppStore extends ChangeNotifier {
       }
       if (s['onlySubtitle'] is bool) {
         await _prefs.setBool('only_subtitle', s['onlySubtitle'] as bool);
+      }
+      if (s['translateTrackTitles'] is bool) {
+        await _prefs.setBool(
+          'translate_track_titles',
+          s['translateTrackTitles'] as bool,
+        );
       }
     }
     notifyListeners();

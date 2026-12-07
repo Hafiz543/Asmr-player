@@ -5,10 +5,9 @@
 // - Drawer kiri (side nav situs): Library, My Favourites, Playlists,
 //   Circles, Tags, VAs, Random Play, Sleep Mode, Dark Mode (DISABLED,
 //   seperti di situs), About, Settings, Sign up / Login.
-// - Di bawah header tetap ada bar 6 tombol pill (Katalog, Favorit,
-//   Playlist, Riwayat, Unduhan, Setelan) supaya semua tab APK —
-//   termasuk Riwayat & Unduhan yang tidak ada di nav situs — tetap
-//   bisa dibuka. Mini player fixed bawah.
+// - Menu utama v0.7.0 ala ArchiveTune: Material 3 bottom navigation
+//   bar (Katalog, Favorit, Playlist, Riwayat, Unduhan); Setelan dari
+//   drawer / ikon ⚙. Mini player fixed di ATAS bottom nav.
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -24,7 +23,6 @@ import 'player_page.dart';
 import 'playlists_tab.dart';
 import 'settings_page.dart';
 import 'theme.dart';
-import 'widgets.dart';
 
 class HomePage extends StatefulWidget {
   const HomePage({super.key, required this.deps});
@@ -300,55 +298,43 @@ class _HomePageState extends State<HomePage> {
             ],
           ),
           drawer: _buildDrawer(),
+          // v0.7.0: menu utama ala ArchiveTune — Material 3 bottom
+          // navigation bar (ikon + label), menggantikan bar pill di
+          // atas. 5 destinasi utama; Setelan tetap bisa dibuka dari
+          // drawer (dan ikon ⚙ di AppBar). Mini player mengambang DI
+          // ATAS bottom nav (bukan tertutup di belakangnya).
+          bottomNavigationBar: NavigationBar(
+            selectedIndex: _tab <= 4 ? _tab : 0,
+            onDestinationSelected: (i) => setState(() => _tab = i),
+            backgroundColor: WebColors.surface,
+            indicatorColor: WebColors.accent.withValues(alpha: 0.18),
+            destinations: [
+              NavigationDestination(
+                icon: const Icon(Icons.grid_view),
+                label: _t('tabCatalog'),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.favorite),
+                label: _t('tabFavorites'),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.queue_music),
+                label: _t('tabPlaylist'),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.history),
+                label: _t('tabHistory'),
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.download),
+                label: _t('tabDownloads'),
+              ),
+            ],
+          ),
           body: SafeArea(
             child: Column(
               children: [
                 if (_showHeaderSearch) _buildHeaderSearch(),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-                  child: Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      PillTabButton(
-                        icon: Icons.grid_view,
-                        label: _t('tabCatalog'),
-                        active: _tab == 0,
-                        onTap: () => setState(() => _tab = 0),
-                      ),
-                      PillTabButton(
-                        icon: Icons.favorite,
-                        label: _t('tabFavorites'),
-                        active: _tab == 1,
-                        onTap: () => setState(() => _tab = 1),
-                      ),
-                      PillTabButton(
-                        icon: Icons.queue_music,
-                        label: _t('tabPlaylist'),
-                        active: _tab == 2,
-                        onTap: () => setState(() => _tab = 2),
-                      ),
-                      PillTabButton(
-                        icon: Icons.history,
-                        label: _t('tabHistory'),
-                        active: _tab == 3,
-                        onTap: () => setState(() => _tab = 3),
-                      ),
-                      PillTabButton(
-                        icon: Icons.download,
-                        label: _t('tabDownloads'),
-                        active: _tab == 4,
-                        onTap: () => setState(() => _tab = 4),
-                      ),
-                      PillTabButton(
-                        icon: Icons.tune,
-                        label: _t('tabSettings'),
-                        active: _tab == 5,
-                        onTap: () => setState(() => _tab = 5),
-                      ),
-                    ],
-                  ),
-                ),
                 Expanded(
                   child: Center(
                     child: ConstrainedBox(

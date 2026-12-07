@@ -39,11 +39,10 @@ class _HistoryTabState extends State<HistoryTab> {
       );
       if (await deps.downloads.isDownloaded(work, localTrack)) {
         final file = await deps.downloads.localFile(work, localTrack);
-        await deps.player.playQueue(
+        await deps.playItems(
           [QueueItem(work: work, track: localTrack)],
           0,
-          streamUrlFor: (_) => '',
-          localPathFor: (_) => file.path,
+          localPaths: {localTrack.hash: file.path},
         );
         if (entry.positionMs > 0) {
           await deps.player.seek(Duration(milliseconds: entry.positionMs));
@@ -76,15 +75,7 @@ class _HistoryTabState extends State<HistoryTab> {
         final file = await deps.downloads.localFile(work, t);
         if (await file.exists()) localPaths[t.hash] = file.path;
       }
-      await deps.player.playQueue(
-        items,
-        idx,
-        streamUrlFor: (item) => deps.streamUrlFor(
-          item.track.mediaStreamUrl,
-          item.track.hash,
-        ),
-        localPathFor: (item) => localPaths[item.track.hash],
-      );
+      await deps.playItems(items, idx, localPaths: localPaths);
       if (entry.positionMs > 0) {
         await deps.player.seek(Duration(milliseconds: entry.positionMs));
       }

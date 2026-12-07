@@ -182,11 +182,10 @@ class _DownloadsTabState extends State<DownloadsTab> {
                     title: title,
                     hash: rec?.trackHash ?? name,
                   );
-                  await deps.player.playQueue(
+                  await deps.playItems(
                     [QueueItem(work: work, track: track)],
                     0,
-                    streamUrlFor: (_) => '',
-                    localPathFor: (_) => file.path,
+                    localPaths: {track.hash: file.path},
                   );
                   if (!mounted) return;
                   await Navigator.of(context).push(

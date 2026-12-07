@@ -105,11 +105,17 @@ class _SettingsTabState extends State<SettingsTab> {
       _downloadingModels = true;
       _offlineStatus = 'Mengunduh model…';
     });
-    final ok = await deps.offlineTranslator.downloadModels(
+    // v0.7.0: pakai downloadModelsDetailed — timeout 5 menit/model,
+    // retry otomatis, dan pesan diagnosis yang sebenarnya (bukan
+    // sekadar "gagal"). Model diunduh dari server Google lewat
+    // Google Play Services; kalau itu yang bermasalah, pesannya
+    // menjelaskannya + langkah perbaikannya.
+    final result = await deps.offlineTranslator.downloadModelsDetailed(
       onStatus: (msg) {
         if (mounted) setState(() => _offlineStatus = msg);
       },
     );
+    final ok = result.ok;
     if (!mounted) return;
     await deps.store.setOfflineModelsDownloaded(ok);
     if (!mounted) return;
@@ -117,16 +123,19 @@ class _SettingsTabState extends State<SettingsTab> {
       _downloadingModels = false;
       _offlineStatus = ok
           ? 'Model siap — terjemahan offline bisa dipakai.'
-          : 'Gagal mengunduh model. Periksa internet (pakai VPN kalau '
-              'perlu — model diunduh dari server Google) lalu coba lagi.';
+          : (result.error ??
+              'Gagal mengunduh model. Coba lagi dengan koneksi yang '
+                  'lebih cepat.');
     });
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
           ok
               ? 'Model offline berhasil diunduh'
-              : 'Gagal mengunduh model offline',
+              : 'Gagal mengunduh model offline — lihat alasannya di atas, '
+                  'lalu tekan "Unduh model" lagi.',
         ),
+        duration: const Duration(seconds: 4),
       ),
     );
   }
@@ -567,6 +576,38 @@ class _SettingsTabState extends State<SettingsTab> {
                   ? 'Mengunduh model…'
                   : 'Unduh model offline (Jepang + Indonesia)',
               _downloadingModels ? null : _downloadOfflineModels,
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Terjemahkan judul track',
+                        style: TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      Text(
+                        'Judul track Jepang diterjemahkan ke Indonesia '
+                        '(mesin yang sama dengan subtitle) dan di-cache. '
+                        'Judul asli tetap tampil di bawahnya.',
+                        style: TextStyle(color: WebColors.dim, fontSize: 12),
+                      ),
+                    ],
+                  ),
+                ),
+                Checkbox(
+                  value: deps.store.translateTrackTitles,
+                  onChanged: (v) async {
+                    await deps.store.setTranslateTrackTitles(v ?? true);
+                    setState(() {});
+                  },
+                ),
+              ],
             ),
             const SizedBox(height: 8),
             surfaceButton('Hapus cache terjemahan', () async {
