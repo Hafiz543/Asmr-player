@@ -314,15 +314,23 @@ void main() {
       );
     });
 
-    test('ja sudah berubah -> zh TIDAK dipanggil ulang', () async {
+    test('v0.9.3: hasil ja masih ber-CJK -> zh dicoba dan dibandingkan; '
+        'hasil bersih -> zh tidak dipanggil', () async {
+      // Aturan v0.9.0 ("zh hanya kalau ja tidak berubah") diganti
+      // v0.9.3 item 1: kalau hasil jalur pertama masih mengandung
+      // huruf CJK, jalur kedua dicoba juga dan dipakai hasil yang
+      // paling sedikit sisa huruf CJK-nya.
       final engine = _ZhFallbackEngine();
       final t = OfflineTranslator(engine: engine);
       final out = await t.translateBatch(
-        ['こんにちは', '视频1 相爱.mp3'],
+        ['こんにちは', '视频1 相爱.mp3', 'Hello'],
         tryChineseFallback: true,
       );
-      expect(out, ['[ja] こんにちは', '[zh] 视频1 相爱.mp3']);
-      expect(engine.zhCalls, ['视频1 相爱.mp3']);
+      // zh dicoba untuk 'こんにちは' (hasil ja masih ber-CJK) tapi
+      // hasilnya tidak lebih baik, jadi hasil ja dipertahankan;
+      // 'Hello' hasil ja-nya bersih, zh tidak dipanggil.
+      expect(out, ['[ja] こんにちは', '[zh] 视频1 相爱.mp3', '[ja] Hello']);
+      expect(engine.zhCalls, ['视频1 相爱.mp3', 'こんにちは']);
     });
 
     test('zh lewat Bergamot kalau model ML Kit Cina belum siap',

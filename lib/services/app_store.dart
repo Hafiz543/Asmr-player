@@ -180,8 +180,74 @@ class AppStore extends ChangeNotifier {
   Future<void> setDynamicColor(bool v) =>
       _prefs.setBool('dynamic_color', v);
 
-  String get themeMode => _prefs.getString('theme_mode') ?? 'system';
-  Future<void> setThemeMode(String v) => _prefs.setString('theme_mode', v);
+  /// Kualitas streaming (v0.9.3, item 20): 'quality' | 'smooth'.
+  /// BUKAN kualitas file — terverifikasi di web asmr.one (2026-12-07):
+  /// URL stream SAMA di kedua pilihan (file asli lewat redirect 302
+  /// ke CDN; tidak ada endpoint transcode / bitrate rendah). Yang
+  /// berubah adalah perilaku pengambilan/buffering pemutar.
+  /// Default 'smooth' (sama seperti web: "Smooth first").
+  /// Getter/setter + key SharedPreferences: `streamingQuality`.
+  String get streamingQuality {
+    final v = _prefs.getString('streamingQuality') ?? 'smooth';
+    return v == 'quality' ? 'quality' : 'smooth';
+  }
+
+  Future<void> setStreamingQuality(String v) async {
+    await _prefs.setString(
+      'streamingQuality',
+      v == 'quality' ? 'quality' : 'smooth',
+    );
+    notifyListeners();
+  }
+
+  String get themeMode {
+    final v = _prefs.getString('theme_mode') ?? 'system';
+    return (v == 'light' || v == 'dark') ? v : 'system';
+  }
+
+  Future<void> setThemeMode(String v) async {
+    final next = (v == 'light' || v == 'dark') ? v : 'system';
+    await _prefs.setString('theme_mode', next);
+    notifyListeners();
+  }
+
+  // ---- Tag blacklist (v0.9.3, item 21) ----------------------------------
+  /// ID tag yang diblokir (mis. BL = 37). Disimpan seperti favorit:
+  /// daftar string di SharedPreferences. Filter katalognya sendiri
+  /// diterapkan di sisi klien oleh agen lain memakai
+  /// `deps.store.blockedTagIds` — di sini hanya penyimpanan + UI.
+  Set<int> get blockedTagIds {
+    final raw = _prefs.getStringList('blocked_tag_ids') ?? const [];
+    return raw.map((e) => int.tryParse(e)).whereType<int>().toSet();
+  }
+
+  Future<void> _saveBlockedTagIds(Set<int> ids) async {
+    await _prefs.setStringList(
+      'blocked_tag_ids',
+      ids.map((e) => '$e').toList(),
+    );
+    notifyListeners();
+  }
+
+  Future<void> addBlockedTagId(int id) async {
+    final ids = blockedTagIds..add(id);
+    await _saveBlockedTagIds(ids);
+  }
+
+  Future<void> removeBlockedTagId(int id) async {
+    final ids = blockedTagIds..remove(id);
+    await _saveBlockedTagIds(ids);
+  }
+
+  Future<void> setBlockedTagId(int id, bool blocked) async {
+    if (blocked) {
+      await addBlockedTagId(id);
+    } else {
+      await removeBlockedTagId(id);
+    }
+  }
+
+  bool isTagBlocked(int id) => blockedTagIds.contains(id);
 
   // ---- Favorit ----------------------------------------------------------
   Set<int> get favorites {
@@ -389,6 +455,9 @@ class AppStore extends ChangeNotifier {
           'subtitleOffsetMs': subtitleOffsetMs,
           'subtitleMode': subtitleMode,
           'subtitleDual': subtitleDual,
+          'themeMode': themeMode,
+          'streamingQuality': streamingQuality,
+          'blockedTagIds': blockedTagIds.toList(),
         },
       };
 
@@ -506,6 +575,25 @@ class AppStore extends ChangeNotifier {
       }
       if (s['subtitleMode'] is String) {
         await _prefs.setString('subtitle_mode', s['subtitleMode'] as String);
+      }
+      if (s['themeMode'] is String) {
+        await _prefs.setString('theme_mode', s['themeMode'] as String);
+      }
+      if (s['streamingQuality'] is String) {
+        await _prefs.setString(
+          'streamingQuality',
+          s['streamingQuality'] as String,
+        );
+      }
+      if (s['blockedTagIds'] is List) {
+        final ids = (s['blockedTagIds'] as List)
+            .map((e) => int.tryParse('$e'))
+            .whereType<int>()
+            .toSet();
+        await _prefs.setStringList(
+          'blocked_tag_ids',
+          ids.map((e) => '$e').toList(),
+        );
       }
       if (s['subtitleDual'] is bool) {
         await _prefs.setBool('subtitle_dual', s['subtitleDual'] as bool);

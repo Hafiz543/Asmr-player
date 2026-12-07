@@ -533,6 +533,86 @@ class AsmrApi {
     return WorksPage(works: filtered, totalCount: filtered.length);
   }
 
+  /// Daftar semua tag (GET /api/tags, butuh token guest).
+  ///
+  /// TERVERIFIKASI LIVE 2026-12-07 (DRAFT v0.9.3 item 7): mengembalikan
+  /// `id`, `name`, `i18n {en-us, ja-jp, zh-cn}`, dan `count` per tag.
+  /// Dipakai halaman Tags (item 7) dan penyelesaian nama tag -> ID
+  /// (item 6: dialog "+" / drawer tidak boleh lagi memakai pencarian
+  /// nama `$tag:xxx` yang mengembalikan 0 hasil).
+  Future<List<TagRef>> getTags() async {
+    await ensureLoggedIn();
+    return _withFallback(() async {
+      final res = await _dio.get(
+        '$_baseUrl/api/tags',
+        options: Options(headers: _authHeaders),
+      );
+      return _parseRefList(res.data, TagRef.fromJson);
+    });
+  }
+
+  /// Daftar semua VA (GET /api/vas, butuh token guest).
+  ///
+  /// TERVERIFIKASI LIVE 2026-12-07 (DRAFT v0.9.3 item 8): tiap VA
+  /// hanya punya `id`, `name`, `count`, dan `i18n` KOSONG — tidak ada
+  /// romaji dari server. ID VA berupa UUID string.
+  Future<List<NamedRef>> getVas() async {
+    await ensureLoggedIn();
+    return _withFallback(() async {
+      final res = await _dio.get(
+        '$_baseUrl/api/vas',
+        options: Options(headers: _authHeaders),
+      );
+      return _parseRefList(res.data, NamedRef.fromJson);
+    });
+  }
+
+  /// Daftar semua circle (GET /api/circles, butuh token guest).
+  ///
+  /// Endpoint terverifikasi ADA — tanpa token server menjawab
+  /// "No authorization token was found" (cek 2026-12-07). Dipakai
+  /// dialog Circles dan penyelesaian nama circle -> ID (item 6).
+  Future<List<NamedRef>> getCircles() async {
+    await ensureLoggedIn();
+    return _withFallback(() async {
+      final res = await _dio.get(
+        '$_baseUrl/api/circles',
+        options: Options(headers: _authHeaders),
+      );
+      return _parseRefList(res.data, NamedRef.fromJson);
+    });
+  }
+
+  /// Parse respons daftar referensi: biasanya array JSON langsung,
+  /// kadang dibungkus map (`tags` / `vas` / `circles` / `data`).
+  /// Entri rusak dilewati, bukan crash.
+  List<T> _parseRefList<T>(
+    dynamic data,
+    T Function(Map<String, dynamic>) fromJson,
+  ) {
+    final list = data is List
+        ? data
+        : (data is Map<String, dynamic>
+            ? (data['tags'] ??
+                data['vas'] ??
+                data['circles'] ??
+                data['data'] ??
+                [])
+            : []);
+    if (list is! List) return <T>[];
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map((e) {
+          try {
+            return fromJson(e);
+          } catch (_) {
+            return null;
+          }
+        })
+        .whereType<T>()
+        .toList();
+  }
+
   /// Detail work. Coba /api/work/:id dulu, fallback /api/workinfo/:id.
   /// Seperti katalog (v0.3.0): TIDAK menunggu login dulu — request
   /// dicoba tanpa token, dan kalau server menjawab 401, _withFallback

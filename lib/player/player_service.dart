@@ -169,6 +169,41 @@ class QueueItem {
 /// sama kalau error "single player instance" muncul (kini hanya
 /// jaring pengaman — sumber errornya sudah tidak ada), dan timeout
 /// kandidat stream 30 dtk.
+///
+/// v0.9.3 — perbaikan player (item 2, 13, 15):
+///
+/// Item 2 ("Menyiapkan audio…" nempel): `isPreparing` kini dibersihkan
+/// di SEMUA jalan keluar `_isStale` (lewat `_abandonStale`, yang hanya
+/// membersihkan kalau percobaan yang kedaluwarsa itu pemiliknya —
+/// `_preparingGen`), dan begitu `playerStateStream` melaporkan
+/// `playing == true`, `isPreparing` dipaksa `false` (lihat
+/// `_onPlayerState`). UI memakai turunan `isLoading`
+/// (`isPreparing && !playing`) untuk spinner/banner, jadi indikator
+/// tidak bisa lagi nempel sementara audio sudah bunyi (mis. audio
+/// jalan lewat `togglePlayPause` sementara percobaan lama menggantung).
+///
+/// Item 13 (sleep timer): tambah mode "Akhir lagu" —
+/// `setSleepTimerEndOfTrack` — yang mematikan audio begitu track yang
+/// sedang diputar selesai (`processingState == completed`, lihat
+/// `_onPlayerState`). Saling meniadakan dengan timer durasi; ganti
+/// track membatalkannya.
+///
+/// Item 15 (notifikasi): `PlayerService` TIDAK tahu soal
+/// audio_service — handler-nya (`lib/player/audio_handler.dart`)
+/// mengamati service ini (ChangeNotifier + stream player) dan
+/// meneruskan perintah notifikasi lewat metode publik `play()` /
+/// `pause()` / `skipToNext()` / `skipToPrevious()` /
+/// `playIndexStored()` di bawah, yang semuanya memakai callback
+/// pemutaran yang sudah diingat dari `playQueue` terakhir.
+///
+/// Item 20 (kualitas streaming — saklar PERILAKU, bukan file):
+/// `streamingQuality` ('quality'/'smooth', default 'smooth' sama
+/// seperti web) + [setStreamingQuality]. 'quality' = urutan lama
+/// (stream dulu, unduh-dulu paling akhir). 'smooth' = kalau stream
+/// gagal, langsung unduh-dulu-lalu-putar tanpa ronde login ulang.
+/// Stream URL SAMA di kedua mode (terverifikasi browser 2026-12-07:
+/// file asli lewat 302 ke CDN; tidak ada transcode). Ganti mode di
+/// tengah lagu me-reload sumber dengan posisi dipertahankan.
 class PlayerService extends ChangeNotifier {
   PlayerService({
     AudioPlayer Function()? playerFactory,
@@ -219,7 +254,37 @@ class PlayerService extends ChangeNotifier {
     final created = _playerFactory();
     _player = created;
     _positionSub = created.positionStream.listen(_onPosition);
+    _playerStateSub = created.playerStateStream.listen(_onPlayerState);
     return created;
+  }
+
+  /// v0.9.3 (item 2 + 13): satu-satunya pendengar playerStateStream
+  /// di service.
+  ///
+  /// Item 2: begitu player melaporkan `playing == true`, audio
+  /// SUDAH bunyi — paksa `isPreparing = false` apa pun yang sedang
+  /// dilakukan percobaan `_runPlayCurrent` yang menggantung (inilah
+  /// jalur yang dulu menempel: audio jalan lewat `togglePlayPause`
+  /// sementara percobaan lama masih loading).
+  ///
+  /// Item 13: begitu track selesai (`completed`) dan mode sleep
+  /// "Akhir lagu" dipersenjatai, matikan audio + panggil callback
+  /// sekali, lalu lucuti modenya.
+  void _onPlayerState(PlayerState state) {
+    if (state.playing && isPreparing) {
+      isPreparing = false;
+      _preparingGen = -1;
+      notifyListeners();
+    }
+    if (state.processingState == ProcessingState.completed &&
+        _sleepAtTrackEnd) {
+      _sleepAtTrackEnd = false;
+      final onDone = _sleepEndOfTrackCallback;
+      _sleepEndOfTrackCallback = null;
+      unawaited(_player?.pause());
+      onDone?.call();
+      notifyListeners();
+    }
   }
 
   /// v0.9.1: `_recreatePlayer()` DIHAPUS. Player TIDAK PERNAH
@@ -246,9 +311,57 @@ class PlayerService extends ChangeNotifier {
 
   StreamSubscription<Duration>? _positionSub;
 
+  /// Langganan playerStateStream (v0.9.3): memaksa `isPreparing =
+  /// false` begitu audio benar-benar bunyi + pemicu sleep "Akhir
+  /// lagu" (lihat `_onPlayerState`).
+  StreamSubscription<PlayerState>? _playerStateSub;
+
+  /// Generasi yang sedang memiliki `isPreparing` (v0.9.3, item 2):
+  /// di-set bersamaan dengan `isPreparing = true` di awal
+  /// `_runPlayCurrent`, dibersihkan di `_finishOk` / jalan error /
+  /// `stop()`. `_abandonStale` hanya membersihkan `isPreparing`
+  /// kalau pemiliknya percobaan yang kedaluwarsa itu — percobaan
+  /// baru yang masih loading tidak boleh kehilangan indikatornya.
+  int _preparingGen = -1;
+
+  /// Sleep "Akhir lagu" (v0.9.3, item 13): true = berhenti begitu
+  /// track yang sedang diputar selesai.
+  bool _sleepAtTrackEnd = false;
+  VoidCallback? _sleepEndOfTrackCallback;
+
+  /// True kalau mode sleep "Akhir lagu" sedang dipersenjatai.
+  bool get sleepEndOfTrack => _sleepAtTrackEnd;
+
   /// true saat track sedang disiapkan (setAudioSource berjalan).
   /// UI menampilkan spinner, bukan tombol play mati.
   bool isPreparing = false;
+
+  /// Status loading TURUNAN dari state player asli (v0.9.3, item 2):
+  /// true hanya kalau sedang menyiapkan DAN audio belum bunyi.
+  /// Dipakai UI untuk spinner/banner — jadi indikator tidak bisa
+  /// nempel sementara audio sudah jalan.
+  bool get isLoading => isPreparing && !(_player?.playing ?? false);
+
+  /// Kualitas streaming (v0.9.3, item 20 — saklar PERILAKU pemutar,
+  /// bukan kualitas file: URL stream SAMA di kedua mode, terverifikasi
+  /// browser 2026-12-07: file asli (WAV) lewat redirect 302 ke CDN;
+  /// tidak ada endpoint transcode/bitrate rendah, jangan mengarang).
+  ///  - 'quality' ("Quality first"): stream file asli langsung;
+  ///    unduh-dulu-lalu-putar hanya sebagai fallback terakhir.
+  ///  - 'smooth' ("Smooth first", DEFAULT — sama seperti web):
+  ///    kalau stream langsung gagal, langsung ke jalur
+  ///    unduh-dulu-lalu-putar tanpa mengulang kandidat lewat login
+  ///    ulang, supaya pemutaran yang jalan dijamin dari file lokal.
+  /// Nilai disimpan persisten di AppStore (`streamingQuality`,
+  /// dibuat agen Pengaturan) dan disalurkan ke sini lewat
+  /// [setStreamingQuality] — service ini TIDAK membaca AppStore
+  /// langsung (tidak ada akses store di service ini sebelumnya).
+  String _streamingQuality = 'smooth';
+
+  /// Mode kualitas streaming saat ini ('quality' / 'smooth').
+  String get streamingQuality => _streamingQuality;
+
+  bool get _isSmooth => _streamingQuality == 'smooth';
 
   /// Pesan error pemutaran terakhir (null = tidak ada error).
   /// Diisi kalau semua jalur (stream, login ulang, unduh) gagal.
@@ -265,6 +378,7 @@ class PlayerService extends ChangeNotifier {
     if (playbackError == null && !isPreparing) return;
     playbackError = null;
     isPreparing = false;
+    _preparingGen = -1;
     notifyListeners();
   }
 
@@ -340,6 +454,7 @@ class PlayerService extends ChangeNotifier {
     Future<String?> Function(QueueItem item)? downloadLocalFor,
     Future<void> Function()? ensureLoggedIn,
   }) async {
+    _cancelSleepEndOfTrack(silent: true);
     _queue
       ..clear()
       ..addAll(items);
@@ -396,12 +511,24 @@ class PlayerService extends ChangeNotifier {
         .timeout(const Duration(seconds: 30));
   }
 
+  /// Dipanggil integrasi (v0.9.3, item 18) begitu satu track BERHASIL
+  /// mulai diputar — dipakai main() untuk mengunduh track itu ke cache
+  /// audio di background (`AudioCache.maybeCacheTrack`). Null = tidak
+  /// ada yang mendengarkan (mis. di test). Dipanggil dari [_finishOk],
+  /// satu-satunya jalan keluar sukses `_runPlayCurrent`, jadi
+  /// mencakup playQueue / next / previous / playIndexStored /
+  /// tombol notifikasi — tanpa mengubah logika putar apa pun.
+  void Function(QueueItem item)? onTrackStarted;
+
   void _finishOk(int gen) {
     // Percobaan kedaluwarsa tidak boleh menimpa state percobaan baru.
     if (_isStale(gen)) return;
     isPreparing = false;
+    _preparingGen = -1;
     playbackError = null;
     notifyListeners();
+    final started = _current;
+    if (started != null) onTrackStarted?.call(started);
   }
 
   /// Nomor generasi pemutaran (v0.9.0): tiap `_playCurrent` menaikkan
@@ -411,6 +538,24 @@ class PlayerService extends ChangeNotifier {
   int _playGeneration = 0;
 
   bool _isStale(int gen) => gen != _playGeneration;
+
+  /// v0.9.3 (item 2): jalan keluar percobaan kedaluwarsa. Mengembalikan
+  /// true kalau [gen] sudah kedaluwarsa — dan DALAM kasus itu,
+  /// membersihkan `isPreparing` HANYA kalau percobaan inilah yang
+  /// memilikinya (`_preparingGen == gen`). Percobaan baru yang masih
+  /// loading sudah menimpa `_preparingGen` dengan nomornya sendiri di
+  /// awal `_runPlayCurrent`, jadi pembersihan di sini tidak akan
+  /// pernah mematikan indikator percobaan baru. Tanpa pemilik
+  /// (mis. `stop()` sudah membersihkan), tidak ada yang dilakukan.
+  bool _abandonStale(int gen) {
+    if (!_isStale(gen)) return false;
+    if (_preparingGen == gen) {
+      isPreparing = false;
+      _preparingGen = -1;
+      notifyListeners();
+    }
+    return true;
+  }
 
   /// True kalau [e] adalah error "single player instance" — dulu
   /// dilempar plugin just_audio_background (dihapus v0.9.2, jadi
@@ -445,6 +590,7 @@ class PlayerService extends ChangeNotifier {
     // Track baru: segmen potong tidak ikut pindah track.
     clearSegment();
     isPreparing = true;
+    _preparingGen = gen;
     playbackError = null;
     notifyListeners();
     Object? lastError;
@@ -456,26 +602,50 @@ class PlayerService extends ChangeNotifier {
     try {
       player = await ensurePlayer();
     } catch (e) {
-      if (_isStale(gen)) return;
+      if (_abandonStale(gen)) return;
       isPreparing = false;
+      _preparingGen = -1;
       playbackError = _friendlyPlaybackError(e);
       notifyListeners();
       return;
     }
-    if (_isStale(gen)) return;
+    if (_abandonStale(gen)) return;
 
     Future<bool> tryPlayUri(String url) async {
-      if (url.isEmpty || _isStale(gen)) return false;
+      if (url.isEmpty || _abandonStale(gen)) return false;
       try {
         await _setSourceUri(url, item, player);
-        if (_isStale(gen)) return false;
+        if (_abandonStale(gen)) return false;
         await player.play();
-        if (_isStale(gen)) return false;
+        if (_abandonStale(gen)) return false;
         return true;
       } catch (e) {
         lastError = e;
         return false;
       }
+    }
+
+    // 4. Unduh dulu (Dio, jalur yang sama dengan katalog yang terbukti
+    //    jalan), lalu putar file lokal. Dipakai di dua tempat (lihat
+    //    langkah 2b + 4 di bawah) — urutannya tergantung mode
+    //    streaming (v0.9.3, item 20).
+    Future<bool> tryDownloadFirst() async {
+      if (_lastDownloadLocalFor == null) return false;
+      try {
+        final path = await _lastDownloadLocalFor!(item);
+        if (_abandonStale(gen)) return false;
+        if (path != null && path.isNotEmpty) {
+          await _setSourceFile(path, item, player);
+          if (_abandonStale(gen)) return false;
+          await player.play();
+          if (_abandonStale(gen)) return false;
+          _finishOk(gen);
+          return true;
+        }
+      } catch (e) {
+        lastError = e;
+      }
+      return false;
     }
 
     // 1. File lokal kalau track sudah diunduh.
@@ -484,16 +654,16 @@ class PlayerService extends ChangeNotifier {
     if (local != null) {
       try {
         await _setSourceFile(local, item, player);
-        if (_isStale(gen)) return;
+        if (_abandonStale(gen)) return;
         await player.play();
-        if (_isStale(gen)) return;
+        if (_abandonStale(gen)) return;
         _finishOk(gen);
         return;
       } catch (e) {
         lastError = e;
       }
     }
-    if (_isStale(gen)) return;
+    if (_abandonStale(gen)) return;
 
     // 2. Kandidat stream berurutan (CDN langsung, lalu URL API).
     final candidates = _lastStreamCandidates?.call(item) ?? const <String>[];
@@ -502,7 +672,19 @@ class PlayerService extends ChangeNotifier {
         _finishOk(gen);
         return;
       }
-      if (_isStale(gen)) return;
+      if (_abandonStale(gen)) return;
+    }
+
+    // 2b. "Smooth first" (v0.9.3, item 20): kalau stream langsung
+    // gagal, JANGAN buang waktu mengulang kandidat lewat login
+    // ulang (langkah 3) — langsung ke jalur unduh-dulu-lalu-putar
+    // yang sudah ada, supaya pemutaran yang jalan dijamin dari file
+    // lokal tanpa stall jaringan. Stream tetap dicoba dulu (langkah
+    // 2) di kedua mode — jalur streaming yang terbukti jalan di
+    // v0.9.2 tidak diubah.
+    if (_isSmooth) {
+      if (await tryDownloadFirst()) return;
+      if (_abandonStale(gen)) return;
     }
 
     // 3. Login guest ulang (token bisa basi/kosong), lalu ulangi
@@ -511,33 +693,23 @@ class PlayerService extends ChangeNotifier {
       try {
         await _lastEnsureLoggedIn!();
       } catch (_) {}
-      if (_isStale(gen)) return;
+      if (_abandonStale(gen)) return;
       for (final url in _lastStreamCandidates?.call(item) ?? const <String>[]) {
         if (await tryPlayUri(url)) {
           _finishOk(gen);
           return;
         }
-        if (_isStale(gen)) return;
+        if (_abandonStale(gen)) return;
       }
     }
 
-    // 4. Unduh dulu (Dio, jalur yang sama dengan katalog yang terbukti
-    //    jalan), lalu putar file lokal.
-    if (_lastDownloadLocalFor != null) {
-      try {
-        final path = await _lastDownloadLocalFor!(item);
-        if (_isStale(gen)) return;
-        if (path != null && path.isNotEmpty) {
-          await _setSourceFile(path, item, player);
-          if (_isStale(gen)) return;
-          await player.play();
-          if (_isStale(gen)) return;
-          _finishOk(gen);
-          return;
-        }
-      } catch (e) {
-        lastError = e;
-      }
+    // 4. "Quality first" (v0.9.3, item 20): unduh-dulu baru dipakai
+    //    di sini — sesudah semua kandidat stream + login ulang
+    //    gagal. Di mode smooth langkah ini sudah dicoba di 2b dan
+    //    tidak diulang.
+    if (!_isSmooth) {
+      if (await tryDownloadFirst()) return;
+      if (_abandonStale(gen)) return;
     }
 
     // 5a. Pemulihan "single player instance" (v0.9.1, dipertahankan
@@ -554,14 +726,15 @@ class PlayerService extends ChangeNotifier {
         // Stop gagal pun tetap coba ulang: setAudioSource berikut
         // memanggil stop() lagi di awal (_setSourceUri/_setSourceFile).
       }
-      if (_isStale(gen)) return;
+      if (_abandonStale(gen)) return;
       await _runPlayCurrent(gen, allowRecovery: false);
       return;
     }
 
     // 5. Semua jalur gagal: catat error, jangan diam.
-    if (_isStale(gen)) return;
+    if (_abandonStale(gen)) return;
     isPreparing = false;
+    _preparingGen = -1;
     playbackError = _friendlyPlaybackError(lastError);
     notifyListeners();
   }
@@ -616,6 +789,7 @@ class PlayerService extends ChangeNotifier {
     Future<void> Function()? ensureLoggedIn,
   }) async {
     if (index < 0 || index >= _queue.length) return;
+    _cancelSleepEndOfTrack(silent: true);
     _index = index;
     _rememberCallbacks(
       streamCandidatesFor: streamCandidatesFor,
@@ -656,9 +830,73 @@ class PlayerService extends ChangeNotifier {
     }
   }
 
+  /// Putar track ke-[index] dengan callback pemutaran yang sudah
+  /// diingat dari `playQueue` terakhir (v0.9.3, item 5 + 15: dipakai
+  /// panel antrean di UI dan tombol next/prev notifikasi — pemanggil
+  /// tidak perlu mengulang callback yang sama). No-op kalau belum
+  /// pernah ada `playQueue`.
+  Future<void> playIndexStored(int index) async {
+    final candidates = _lastStreamCandidates;
+    if (candidates == null) return;
+    await playIndex(
+      index,
+      streamCandidatesFor: candidates,
+      localPathFor: _lastLocalPathFor,
+      downloadLocalFor: _lastDownloadLocalFor,
+      ensureLoggedIn: _lastEnsureLoggedIn,
+    );
+  }
+
+  /// Track berikutnya dengan callback yang diingat (tombol notifikasi).
+  Future<void> skipToNext() async {
+    if (_lastStreamCandidates == null) return;
+    if (_index + 1 < _queue.length) {
+      await playIndexStored(_index + 1);
+    }
+  }
+
+  /// Track sebelumnya dengan callback yang diingat (tombol notifikasi).
+  Future<void> skipToPrevious() async {
+    if (_lastStreamCandidates == null) return;
+    if (_index > 0) {
+      await playIndexStored(_index - 1);
+    }
+  }
+
+  /// Putar (v0.9.3, item 15: perintah play dari notifikasi).
+  /// Kalau pemutaran terakhir error, tombol play = coba lagi, bukan
+  /// diam: player tanpa source tidak bisa di-play.
+  Future<void> play() async {
+    if (playbackError != null) {
+      await retryCurrent();
+      return;
+    }
+    final player = _player;
+    if (player == null) return;
+    try {
+      await player.play();
+    } catch (e) {
+      playbackError = _friendlyPlaybackError(e);
+      notifyListeners();
+    }
+  }
+
+  /// Jeda (v0.9.3, item 15: perintah pause dari notifikasi).
+  Future<void> pause() async {
+    final player = _player;
+    if (player == null) return;
+    try {
+      await player.pause();
+    } catch (e) {
+      playbackError = _friendlyPlaybackError(e);
+      notifyListeners();
+    }
+  }
+
   Future<void> togglePlayPause() async {
     // Kalau pemutaran terakhir error, tombol play = coba lagi, bukan
-    // diam: player tanpa source tidak bisa di-play.
+    // diam (jalur lama dipertahankan: retry bisa membuat player
+    // kalau player belum ada).
     if (playbackError != null) {
       await retryCurrent();
       return;
@@ -667,15 +905,10 @@ class PlayerService extends ChangeNotifier {
     // yang bisa di-toggle.
     final player = _player;
     if (player == null) return;
-    try {
-      if (player.playing) {
-        await player.pause();
-      } else {
-        await player.play();
-      }
-    } catch (e) {
-      playbackError = _friendlyPlaybackError(e);
-      notifyListeners();
+    if (player.playing) {
+      await pause();
+    } else {
+      await play();
     }
   }
 
@@ -687,8 +920,41 @@ class PlayerService extends ChangeNotifier {
     await _player?.setSpeed(speed);
   }
 
+  /// Ganti mode kualitas streaming (v0.9.3, item 20). Dipanggil
+  /// saat preferensi berubah (dari Pengaturan — settings_page
+  /// memanggil ini setelah menyimpan; main() memanggil sekali saat
+  /// startup dengan nilai tersimpan). Nilai selain 'quality'
+  /// dianggap 'smooth'.
+  /// Kalau nilainya sama, tidak terjadi apa-apa. Kalau track sedang
+  /// diputar/dijeda, sumber di-RELOAD dengan posisi + status
+  /// putar/jeda dipertahankan (seperti perilaku web: ganti
+  /// pengaturan di tengah lagu me-reload sumber).
+  Future<void> setStreamingQuality(String value) async {
+    final normalized = value == 'quality' ? 'quality' : 'smooth';
+    if (normalized == _streamingQuality) return;
+    _streamingQuality = normalized;
+    notifyListeners();
+    final player = _player;
+    if (player == null || _current == null) return;
+    final wasPlaying = player.playing;
+    final position = player.position;
+    await retryCurrent();
+    if (playbackError != null) return;
+    final duration = player.duration;
+    if (duration != null && duration > Duration.zero) {
+      final target = position < duration ? position : Duration.zero;
+      if (target > Duration.zero) {
+        await seek(target);
+      }
+    }
+    if (!wasPlaying) {
+      await player.pause();
+    }
+  }
+
   Future<void> setSleepTimer(Duration duration, VoidCallback onDone) async {
     _sleepTimer?.cancel();
+    _cancelSleepEndOfTrack(silent: true);
     _sleepEndsAt = DateTime.now().add(duration);
     _sleepTimer = Timer(duration, () async {
       _sleepEndsAt = null;
@@ -699,14 +965,40 @@ class PlayerService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// Persenjatai mode sleep "Akhir lagu" (v0.9.3, item 13): audio
+  /// berhenti begitu track yang sedang diputar selesai (lihat
+  /// `_onPlayerState`). Saling meniadakan dengan timer durasi —
+  /// timer durasi yang sedang jalan dibatalkan. Ganti track
+  /// membatalkannya (lihat `playQueue` / `playIndex`).
+  void setSleepTimerEndOfTrack(VoidCallback onDone) {
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepEndsAt = null;
+    _sleepAtTrackEnd = true;
+    _sleepEndOfTrackCallback = onDone;
+    notifyListeners();
+  }
+
+  void _cancelSleepEndOfTrack({bool silent = false}) {
+    if (!_sleepAtTrackEnd && _sleepEndOfTrackCallback == null) return;
+    _sleepAtTrackEnd = false;
+    _sleepEndOfTrackCallback = null;
+    if (!silent) notifyListeners();
+  }
+
   void cancelSleepTimer() {
     _sleepTimer?.cancel();
     _sleepTimer = null;
     _sleepEndsAt = null;
+    _cancelSleepEndOfTrack(silent: true);
     notifyListeners();
   }
 
   bool get hasSleepTimer => _sleepTimer?.isActive ?? false;
+
+  /// True kalau ADA mode sleep apa pun yang aktif (timer durasi
+  /// atau "Akhir lagu").
+  bool get hasAnySleepMode => hasSleepTimer || _sleepAtTrackEnd;
 
   /// Berhenti total dan kosongkan antrean (tombol X di mini player).
   Future<void> stop() async {
@@ -715,12 +1007,17 @@ class PlayerService extends ChangeNotifier {
     // stop.
     _playGeneration++;
     clearSegment();
+    _cancelSleepEndOfTrack(silent: true);
+    _sleepTimer?.cancel();
+    _sleepTimer = null;
+    _sleepEndsAt = null;
     await _player?.stop();
     _queue.clear();
     _index = -1;
     _current = null;
     _localPathOverride = null;
     isPreparing = false;
+    _preparingGen = -1;
     playbackError = null;
     notifyListeners();
   }
@@ -729,6 +1026,7 @@ class PlayerService extends ChangeNotifier {
   Future<void> dispose() async {
     _sleepTimer?.cancel();
     await _positionSub?.cancel();
+    await _playerStateSub?.cancel();
     await _player?.dispose();
     super.dispose();
   }

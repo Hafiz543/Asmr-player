@@ -37,6 +37,128 @@ class WebColors {
 /// Alias: nama yang lebih jujur untuk token di atas.
 typedef KikoeruColors = WebColors;
 
+/// Token gelap v0.9.3 (item 11): varian gelap dari tema terang biru
+/// asmr.one di atas. Latar + aksen pink diambil dari token gelap v0.4
+/// (bg #131016 / accent #ff5d73) — field dipertahankan sejajar dengan
+/// [WebColors] supaya varian gelap bisa dipakai tanpa menulis ulang
+/// call-site. BELUM disambungkan ke MaterialApp (tahap integrasi).
+class DarkColors {
+  static const Color bg = Color(0xFF131016);
+  static const Color surface = Color(0xFF1E1A20);
+  static const Color surface2 = Color(0xFF2A2530);
+  static const Color text = Color(0xFFF5F0F2);
+  static const Color dim = Color(0xFFA89FA8);
+  static const Color border = Color(0xFF3A3340);
+  static const Color accent = Color(0xFFFF5D73);
+  static const Color accentDim = Color(0xFFE0445C);
+
+  // Warna khas lainnya — sama dengan tema terang (tetap terbaca di gelap).
+  static const Color star = Color(0xFFFFB300);
+  static const Color vaGreen = Color(0xFF43A047);
+  static const Color vaOrange = Color(0xFFFB8C00);
+  static const Color priceRed = Color(0xFFEF5350);
+  static const Color cyanBtn = Color(0xFF00ACC1);
+  static const Color greenBtn = Color(0xFF43A047);
+  static const Color darkGreyBtn = Color(0xFF616161);
+  static const Color tagBg = Color(0xFF2A2530);
+}
+
+/// Tema gelap — cerminan [webTheme] dengan token [DarkColors].
+/// Dipakai integrasi lewat `themeModeFromString(store.themeMode)`.
+ThemeData webThemeDark() {
+  const sora = 'Sora';
+  final base = ThemeData.dark(useMaterial3: true);
+  return base.copyWith(
+    scaffoldBackgroundColor: DarkColors.bg,
+    colorScheme: const ColorScheme.dark(
+      primary: DarkColors.accent,
+      secondary: DarkColors.accentDim,
+      surface: DarkColors.surface,
+      surfaceContainerHighest: DarkColors.surface2,
+      onSurface: DarkColors.text,
+      onSurfaceVariant: DarkColors.dim,
+      outline: DarkColors.border,
+      error: DarkColors.priceRed,
+    ),
+    textTheme: base.textTheme.apply(
+      fontFamily: sora,
+      bodyColor: DarkColors.text,
+      displayColor: DarkColors.text,
+    ),
+    // Header aksen pink ala v0.4: latar aksen, teks/ikon putih.
+    appBarTheme: const AppBarTheme(
+      backgroundColor: DarkColors.accent,
+      foregroundColor: Colors.white,
+      elevation: 2,
+      scrolledUnderElevation: 2,
+      iconTheme: IconThemeData(color: Colors.white),
+    ),
+    dividerColor: DarkColors.border,
+    sliderTheme: const SliderThemeData(
+      activeTrackColor: DarkColors.accent,
+      inactiveTrackColor: DarkColors.surface2,
+      thumbColor: Colors.white,
+      overlayColor: Color(0x33FF5D73),
+    ),
+    checkboxTheme: CheckboxThemeData(
+      fillColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.selected)
+            ? DarkColors.accent
+            : Colors.transparent,
+      ),
+      checkColor: WidgetStateProperty.all(Colors.white),
+      side: const BorderSide(color: DarkColors.border, width: 1.5),
+    ),
+    snackBarTheme: const SnackBarThemeData(
+      backgroundColor: Color(0xFF323232),
+      contentTextStyle: TextStyle(color: Colors.white),
+    ),
+    bottomSheetTheme: const BottomSheetThemeData(
+      backgroundColor: DarkColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+    ),
+    inputDecorationTheme: InputDecorationTheme(
+      filled: true,
+      fillColor: DarkColors.surface,
+      hintStyle: const TextStyle(color: DarkColors.dim),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(999),
+        borderSide: const BorderSide(color: DarkColors.border),
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(999),
+        borderSide: const BorderSide(color: DarkColors.border),
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(999),
+        borderSide: const BorderSide(color: DarkColors.accent),
+      ),
+    ),
+    switchTheme: SwitchThemeData(
+      thumbColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.selected)
+            ? DarkColors.accent
+            : Colors.white,
+      ),
+      trackColor: WidgetStateProperty.resolveWith(
+        (states) => states.contains(WidgetState.selected)
+            ? DarkColors.accentDim
+            : DarkColors.border,
+      ),
+    ),
+  );
+}
+
+/// Nilai tersimpan `store.themeMode` ('system' | 'light' | 'dark')
+/// menjadi [ThemeMode] untuk `MaterialApp.themeMode` (integrasi).
+ThemeMode themeModeFromString(String v) => switch (v) {
+      'light' => ThemeMode.light,
+      'dark' => ThemeMode.dark,
+      _ => ThemeMode.system,
+    };
+
 ThemeData webTheme() {
   const sora = 'Sora';
   final base = ThemeData.light(useMaterial3: true);

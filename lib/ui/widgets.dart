@@ -7,6 +7,7 @@ import 'package:url_launcher/url_launcher.dart';
 import '../app_deps.dart';
 import '../models/library.dart';
 import '../models/work.dart';
+import '../subtitle/romaji.dart';
 import 'format.dart';
 import 'lang.dart';
 import 'theme.dart';
@@ -182,37 +183,54 @@ Widget ratingStars(Work work, {double size = 13}) {
 /// mengembalikan hasil), BUKAN pencarian nama `$tag:xxx` yang
 /// mengembalikan 0 hasil di API ini. Kalau ID tidak bisa dibaca,
 /// jatuh ke pencarian nama (yang kini disaring sisi klien).
-Widget tagPill(BuildContext context, AppDeps deps, NamedRef tag) =>
-    GestureDetector(
-      onTap: () {
-        final id = int.tryParse(tag.id);
-        if (id != null && id > 0) {
-          deps.requestCatalogByTag(id, tag.name);
-        } else {
-          deps.requestCatalogSearch('\$tag:${tag.name}');
-        }
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: WebColors.tagBg,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Text(
-          tag.name,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: bodyStyle(size: 11, color: WebColors.text),
-        ),
+///
+/// v0.9.3 (item 8): menampilkan nama Inggris ([TagRef.displayName])
+/// kalau ada, fallback ke nama asli kalau `en-us`-nya null (mis. tag
+/// "AI"). Nama yang dikirim ke katalog adalah nama tampilannya.
+Widget tagPill(BuildContext context, AppDeps deps, NamedRef tag) {
+  final label = tag is TagRef ? tag.displayName : tag.name;
+  return GestureDetector(
+    onTap: () {
+      final id = int.tryParse(tag.id);
+      if (id != null && id > 0) {
+        deps.requestCatalogByTag(id, label);
+      } else {
+        deps.requestCatalogSearch('\$tag:${tag.name}');
+      }
+    },
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: WebColors.tagBg,
+        borderRadius: BorderRadius.circular(999),
       ),
-    );
+      child: Text(
+        label,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: bodyStyle(size: 11, color: WebColors.text),
+      ),
+    ),
+  );
+}
 
 /// Pill VA ala asmr.one: hijau untuk VA pertama, oranye untuk sisanya.
 /// Ketuk = cari VA itu.
 ///
 /// v0.7.0: memakai endpoint ID `/api/vas/:id/works` (terverifikasi),
 /// bukan pencarian nama `$va:xxx` (0 hasil).
-Widget vaPill(BuildContext context, AppDeps deps, NamedRef va, int index) =>
+///
+/// v0.9.3 (item 8): menampilkan "Kanji (Romaji)" kalau romaji tersedia
+/// — nama kana diromanisasi otomatis di sini; nama kanji memakai
+/// [romaji] yang diselesaikan halaman detail (Gemini + cache), dan
+/// kalau tidak ada, tampil kanji saja (tidak dikarang).
+Widget vaPill(
+  BuildContext context,
+  AppDeps deps,
+  NamedRef va,
+  int index, {
+  String? romaji,
+}) =>
     GestureDetector(
       onTap: () {
         if (va.id.isNotEmpty) {
@@ -228,7 +246,7 @@ Widget vaPill(BuildContext context, AppDeps deps, NamedRef va, int index) =>
           borderRadius: BorderRadius.circular(999),
         ),
         child: Text(
-          va.name,
+          formatVaDisplayName(va.name, romaji: romaji),
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
           style: const TextStyle(
@@ -912,7 +930,12 @@ class PopularWorkCard extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(top: 4),
                 child: Text(
-                  work.vas.map((v) => v.name).join(', '),
+                  // v0.9.3 (item 8): "Kanji (Romaji)" kalau romaji
+                  // tersedia (nama kana otomatis; kanji tanpa romaji
+                  // tampil kanji saja).
+                  work.vas
+                      .map((v) => formatVaDisplayName(v.name))
+                      .join(', '),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: bodyStyle(size: 12, color: WebColors.dim),

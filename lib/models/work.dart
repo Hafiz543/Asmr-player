@@ -16,6 +16,101 @@ class NamedRef {
   Map<String, dynamic> toJson() => {'id': id, 'name': name};
 }
 
+/// Satu tag dari API (v0.9.3, item 8).
+///
+/// `GET /api/tags` mengembalikan per tag: `id`, `name` (nama asli,
+/// biasanya Cina), `i18n {en-us, ja-jp, zh-cn}`, dan `count` (jumlah
+/// karya). Model lama ([NamedRef]) membuang `i18n`-nya, sehingga UI
+/// hanya bisa menampilkan nama Cina — [TagRef] menyimpannya.
+///
+/// extends [NamedRef] supaya semua pemakaian lama (`tag.id`,
+/// `tag.name`, `tagPill`, pencocokan nama) tetap jalan; [displayName]
+/// adalah API bersih untuk halaman Tags (item 7) dan semua tempat
+/// tag ditampilkan: nama Inggris kalau ada, kalau tidak nama asli
+/// (beberapa tag `en-us`-nya null, mis. "AI").
+class TagRef extends NamedRef {
+  const TagRef({
+    required super.id,
+    required super.name,
+    this.nameEn,
+    this.nameJa,
+    this.nameZh,
+    this.count,
+  });
+
+  /// Nama Inggris (`i18n.en-us`), null kalau API tidak memberikannya.
+  final String? nameEn;
+
+  /// Nama Jepang (`i18n.ja-jp`), null kalau tidak ada.
+  final String? nameJa;
+
+  /// Nama Cina (`i18n.zh-cn`), null kalau tidak ada.
+  final String? nameZh;
+
+  /// Jumlah karya ber-tag ini (dari `GET /api/tags`), null kalau
+  /// API tidak memberikannya (mis. tag di dalam detail work).
+  final int? count;
+
+  /// Nama untuk ditampilkan: Inggris kalau ada, kalau tidak nama asli.
+  String get displayName {
+    final en = nameEn?.trim();
+    if (en != null && en.isNotEmpty) return en;
+    return name;
+  }
+
+  factory TagRef.fromJson(Map<String, dynamic> json) {
+    String? localized(dynamic v) {
+      if (v is String) {
+        final t = v.trim();
+        return t.isEmpty ? null : t;
+      }
+      // Bentuk lain: {en-us: {name: "..."}}.
+      if (v is Map<String, dynamic>) {
+        final n = v['name'];
+        if (n is String) {
+          final t = n.trim();
+          return t.isEmpty ? null : t;
+        }
+      }
+      return null;
+    }
+
+    int? asInt(dynamic v) {
+      if (v is int) return v;
+      if (v is double) return v.toInt();
+      return int.tryParse('$v');
+    }
+
+    final i18n = json['i18n'];
+    final i18nMap = i18n is Map<String, dynamic> ? i18n : null;
+    return TagRef(
+      id: '${json['id'] ?? ''}',
+      name: '${json['name'] ?? ''}',
+      nameEn: localized(i18nMap?['en-us']),
+      nameJa: localized(i18nMap?['ja-jp']),
+      nameZh: localized(i18nMap?['zh-cn']),
+      count: asInt(json['count']),
+    );
+  }
+
+  @override
+  Map<String, dynamic> toJson() {
+    final i18n = <String, String>{};
+    final en = nameEn;
+    if (en != null) i18n['en-us'] = en;
+    final ja = nameJa;
+    if (ja != null) i18n['ja-jp'] = ja;
+    final zh = nameZh;
+    if (zh != null) i18n['zh-cn'] = zh;
+    return {
+      'id': id,
+      'name': name,
+      if (i18n.isNotEmpty) 'i18n': i18n,
+      if (count != null) 'count': count,
+    };
+  }
+}
+
 class Work {
   const Work({
     required this.id,
@@ -37,6 +132,12 @@ class Work {
   final int id;
   final String title;
   final NamedRef? circle;
+
+  /// Tag karya. Dinyatakan sebagai [NamedRef] supaya konstruksi lama
+  /// (`tags: [NamedRef(...)]`) tetap jalan — tapi [Work.fromJson]
+  /// mengisinya dengan [TagRef] (subclass [NamedRef]) supaya
+  /// [TagRef.displayName] (nama Inggris) tersedia di UI; [tagPill]
+  /// memakai `is TagRef` untuk itu.
   final List<NamedRef> tags;
   final List<NamedRef> vas;
   final String? release;
@@ -87,6 +188,14 @@ class Work {
           .toList();
     }
 
+    List<TagRef> tagRefs(dynamic v) {
+      if (v is! List) return const [];
+      return v
+          .whereType<Map<String, dynamic>>()
+          .map(TagRef.fromJson)
+          .toList();
+    }
+
     int? asInt(dynamic v) {
       if (v is int) return v;
       if (v is double) return v.toInt();
@@ -108,7 +217,7 @@ class Work {
       circle: json['circle'] is Map<String, dynamic>
           ? NamedRef.fromJson(json['circle'] as Map<String, dynamic>)
           : null,
-      tags: refs(json['tags']),
+      tags: tagRefs(json['tags']),
       vas: refs(json['vas'] ?? json['va']),
       release: json['release']?.toString(),
       price: asInt(json['price']),
@@ -188,6 +297,7 @@ class TrackNode {
   bool get isFolder => type == 'folder';
   bool get isAudio => type == 'audio';
   bool get isText => type == 'text';
+  bool get isImage => type == 'image';
   bool get isSubtitle {
     if (!isText) return false;
     final lower = title.toLowerCase();
@@ -206,6 +316,16 @@ class TrackNode {
   List<TrackNode> get allAudio {
     if (isAudio) return [this];
     return children.expand((c) => c.allAudio).toList();
+  }
+
+  /// Semua node gambar di bawah node ini (rekursif, urut) — dipakai
+  /// galeri (v0.9.3, item 19). Termasuk frame Live2D (mis. karya yang
+  /// punya ribuan node image): pemanggil HARUS mengelompokkan per
+  /// folder (lihat `groupGalleryImages`), jangan tampilkan ribuan
+  /// baris mentah.
+  List<TrackNode> get allImages {
+    if (isImage) return [this];
+    return children.expand((c) => c.allImages).toList();
   }
 
   /// Semua file subtitle di bawah node ini.

@@ -162,8 +162,12 @@ class MiniPlayer extends StatelessWidget {
                               builder: (context, snap) {
                                 final playing =
                                     snap.data?.playing ?? false;
+                                // v0.9.3 (item 2): spinner hanya kalau
+                                // loading DAN belum bunyi — kalau audio
+                                // sudah jalan, tampilkan tombol pause.
                                 final loading = snap.data?.processingState ==
-                                    ProcessingState.loading;
+                                        ProcessingState.loading &&
+                                    !playing;
                                 if (loading) {
                                   return const Padding(
                                     padding: EdgeInsets.all(12),
@@ -234,6 +238,7 @@ class _PlayerPageState extends State<PlayerPage> {
   late String _subtitleMode;
   int _speedIndex = 2; // 1.0x
   int _sleepMinutes = 0;
+  int _sleepSliderMinutes = 30;
   final _cueScrollController = ScrollController();
   int _lastActiveIndex = -1;
   String? _lastMiniLine;
@@ -241,12 +246,24 @@ class _PlayerPageState extends State<PlayerPage> {
   /// Judul track terjemahan (v0.7.0) — judul asli tampil di bawahnya.
   String? _translatedTrackTitle;
 
-  /// Geser ke bawah untuk menutup (v0.7.0, ala ArchiveTune).
-  /// Listener pointer (bukan GestureDetector) supaya tidak berebut
-  /// dengan scroll: akumulasi gerakan ke bawah, dan kalau halaman
-  /// sudah di posisi paling atas + geseran > 120px, halaman ditutup.
-  final _bodyScrollController = ScrollController();
-  double _dragDownDy = 0;
+  /// Judul karya terjemahan (v0.9.3, item 3 — tahap integrasi):
+  /// pipeline yang sama dengan judul track; tampil sebagai baris
+  /// utama di bawah judul track dan di baris "Track X dari Y · …",
+  /// judul asli sebagai sub-baris bila ada.
+  String? _translatedWorkTitle;
+
+  /// Geser ke bawah untuk menutup (v0.9.3, item 5, ala ArchiveTune):
+  /// player penuh kini `DraggableScrollableSheet` yang NGIKUTIN JARI
+  /// (naik = penuh, turun = mini) — bukan lagi threshold 120px saat
+  /// jari diangkat. Ditarik sampai batas bawah (0.25) + lepas =
+  /// tutup (pop lewat `DraggableScrollableNotification`). Warna
+  /// tetap warna tema (keputusan Fiz — background warna cover
+  /// TIDAK dipakai).
+  final _sheetController = DraggableScrollableController();
+  bool _sheetClosing = false;
+
+  // Panel antrean (v0.9.3, item 5).
+  bool _queueOpen = false;
 
   // Panel potong audio.
   bool _trimOpen = false;
@@ -272,7 +289,7 @@ class _PlayerPageState extends State<PlayerPage> {
   @override
   void dispose() {
     _cueScrollController.dispose();
-    _bodyScrollController.dispose();
+    _sheetController.dispose();
     _trimStartController.dispose();
     _trimEndController.dispose();
     _saveHistoryEntry();
@@ -310,6 +327,7 @@ class _PlayerPageState extends State<PlayerPage> {
     // v0.7.0: terjemahkan judul track (di-cache di AppDeps) — jalan
     // paralel dengan pemuatan subtitle, gagalnya tidak mengganggu.
     _translatedTrackTitle = null;
+    _translatedWorkTitle = null;
     if (deps.store.translateTrackTitles) {
       unawaited(
         deps
@@ -319,6 +337,22 @@ class _PlayerPageState extends State<PlayerPage> {
               if (mounted && t != null && t.isNotEmpty && t != current.track.title) {
                 setState(() => _translatedTrackTitle = t);
               }
+            })
+            .catchError((_) {}),
+      );
+      // v0.9.3 (item 3 — tahap integrasi): judul karya lewat pipeline
+      // yang sama. Penjaga karya: antrean bisa berisi karya lain —
+      // hasil untuk karya lama tidak boleh menimpa judul karya baru.
+      final workTitle = current.work.title;
+      unawaited(
+        deps
+            .translateTrackTitles([workTitle])
+            .then((map) {
+              final t = map[workTitle];
+              if (!mounted) return;
+              if (t == null || t.isEmpty || t == workTitle) return;
+              if (deps.player.current?.work.title != workTitle) return;
+              setState(() => _translatedWorkTitle = t);
             })
             .catchError((_) {}),
       );
@@ -508,17 +542,29 @@ class _PlayerPageState extends State<PlayerPage> {
     }
   }
 
+  /// v0.9.3 (item 4): tombol CC di dekat transport — putar mode
+  /// Mati -> Asli -> Indonesia. Selalu terlihat, tidak tergantung
+  /// mode tersimpan, supaya selalu ada jalan mengaktifkan subtitle
+  /// lagi (pemilih mode lengkap di Pengaturan dikerjakan agen lain).
+  void _cycleSubtitleMode() {
+    final next = _subtitleMode == 'mati'
+        ? 'asli'
+        : _subtitleMode == 'asli'
+            ? 'indonesia'
+            : 'mati';
+    _setSubtitleMode(next);
+  }
+
   void _cycleSpeed() {
     setState(() => _speedIndex = (_speedIndex + 1) % _speeds.length);
     unawaited(deps.player.setSpeed(_speeds[_speedIndex]));
   }
 
-  void _setSleep(int minutes) {
-    setState(() => _sleepMinutes = minutes);
-    if (minutes == 0) {
-      deps.player.cancelSleepTimer();
-      return;
-    }
+  void _setSleepTimer(int minutes) {
+    setState(() {
+      _sleepMinutes = minutes;
+      _sleepSliderMinutes = minutes;
+    });
     unawaited(
       deps.player.setSleepTimer(Duration(minutes: minutes), () {
         if (mounted) {
@@ -529,6 +575,26 @@ class _PlayerPageState extends State<PlayerPage> {
         }
       }),
     );
+  }
+
+  /// v0.9.3 (item 13): mode "Akhir lagu" — berhenti begitu track
+  /// yang sedang diputar selesai (service: setSleepTimerEndOfTrack).
+  void _setSleepEndOfTrack() {
+    setState(() => _sleepMinutes = 0);
+    deps.player.setSleepTimerEndOfTrack(() {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Sleep timer selesai (akhir lagu)'),
+          ),
+        );
+      }
+    });
+  }
+
+  void _cancelSleep() {
+    setState(() => _sleepMinutes = 0);
+    deps.player.cancelSleepTimer();
   }
 
   // ---- Potong audio ------------------------------------------------------
@@ -797,54 +863,74 @@ class _PlayerPageState extends State<PlayerPage> {
     final queue = player.queue;
     final scale = deps.store.subtitleScale;
     final hasSegment = player.hasSegment;
-    // v0.7.0 geser ke bawah untuk menutup (ala ArchiveTune): Listener
-    // pointer melacak gerakan ke bawah; kalau halaman sudah di posisi
-    // paling atas dan geseran > 120px saat jari diangkat, pop.
-    // Tidak mengganggu slider seek (di bawah, gerakannya horizontal)
-    // maupun scroll daftar cue (punya controller sendiri).
-    return Listener(
-      onPointerDown: (_) => _dragDownDy = 0,
-      onPointerMove: (e) {
-        if (e.delta.dy > 0) _dragDownDy += e.delta.dy;
-        if (e.delta.dy < 0) _dragDownDy = 0;
-      },
-      onPointerUp: (_) {
-        if (_dragDownDy > 120 &&
-            _bodyScrollController.hasClients &&
-            _bodyScrollController.offset <= 0) {
-          Navigator.of(context).pop();
+    // v0.9.3 (item 5): player penuh = DraggableScrollableSheet yang
+    // ngikutin jari. Ditarik ke bawah sampai batas bawah (0.25) lalu
+    // lepas = tutup (pop). Snap hanya di [0.25, 1.0]: lepas di bawah
+    // tengah -> meluncur ke 0.25 -> pop; lepas di atas tengah ->
+    // kembali penuh. Tidak mengganggu slider seek (gerakannya
+    // horizontal) maupun scroll daftar cue (punya controller sendiri).
+    return NotificationListener<DraggableScrollableNotification>(
+      onNotification: (notification) {
+        if (notification.extent <= notification.minExtent + 0.001 &&
+            !_sheetClosing) {
+          _sheetClosing = true;
+          // Pop di microtask — jangan pop di tengah dispatch
+          // notifikasi. Navigator diambil dulu supaya tidak ada
+          // BuildContext yang melewati async gap.
+          final navigator = Navigator.of(context);
+          Future.microtask(() {
+            if (mounted) navigator.pop();
+          });
         }
-        _dragDownDy = 0;
+        return true;
       },
-      child: SingleChildScrollView(
-        controller: _bodyScrollController,
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-        child: Center(
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 640),
-          child: Column(
-            children: [
-              // Bar atas: tutup | ♪ RJxxxxxxxx | spacer.
-              Row(
-                children: [
-                  IconButton(
-                    icon: const Icon(
-                      Icons.keyboard_arrow_down,
-                      size: 28,
+      child: DraggableScrollableSheet(
+        initialChildSize: 1.0,
+        minChildSize: 0.25,
+        maxChildSize: 1.0,
+        snap: true,
+        snapSizes: const [0.25, 1.0],
+        controller: _sheetController,
+        builder: (context, scrollController) {
+          return SingleChildScrollView(
+            controller: scrollController,
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 640),
+                child: Column(
+                  children: [
+                    // Pegangan geser (drag handle).
+                    Container(
+                      width: 40,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: WebColors.border,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
                     ),
-                    color: WebColors.dim,
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                  Expanded(
-                    child: Text(
-                      '♪ ${current.work.rjCode}',
-                      textAlign: TextAlign.center,
-                      style: bodyStyle(size: 12, color: WebColors.dim),
+                    const SizedBox(height: 4),
+                    // Bar atas: tutup | ♪ RJxxxxxxxx | spacer.
+                    Row(
+                      children: [
+                        IconButton(
+                          icon: const Icon(
+                            Icons.keyboard_arrow_down,
+                            size: 28,
+                          ),
+                          color: WebColors.dim,
+                          onPressed: () => Navigator.of(context).pop(),
+                        ),
+                        Expanded(
+                          child: Text(
+                            '♪ ${current.work.rjCode}',
+                            textAlign: TextAlign.center,
+                            style: bodyStyle(size: 12, color: WebColors.dim),
+                          ),
+                        ),
+                        const SizedBox(width: 40),
+                      ],
                     ),
-                  ),
-                  const SizedBox(width: 40),
-                ],
-              ),
               const SizedBox(height: 8),
               // Cover 320px.
               ConstrainedBox(
@@ -896,12 +982,23 @@ class _PlayerPageState extends State<PlayerPage> {
                   style: bodyStyle(size: 12, color: WebColors.dim),
                 ),
               Text(
-                current.work.title,
+                // v0.9.3 (item 3 — tahap integrasi): judul karya
+                // terjemahan jadi baris utama; judul asli tampil kecil
+                // di bawahnya (pola yang sama seperti judul track).
+                _translatedWorkTitle ?? current.work.title,
                 textAlign: TextAlign.center,
                 maxLines: 2,
                 overflow: TextOverflow.ellipsis,
                 style: bodyStyle(size: 14, color: WebColors.dim),
               ),
+              if (_translatedWorkTitle != null)
+                Text(
+                  current.work.title,
+                  textAlign: TextAlign.center,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: bodyStyle(size: 12, color: WebColors.dim),
+                ),
               const SizedBox(height: 12),
               _buildSubtitleArea(currentLine, activeIndex, scale),
               const SizedBox(height: 16),
@@ -952,7 +1049,10 @@ class _PlayerPageState extends State<PlayerPage> {
                   ),
                 ),
               ],
-              if (player.isPreparing && player.playbackError == null) ...[
+              // v0.9.3 (item 2): banner pakai isLoading turunan
+              // (isPreparing && !playing) — tidak bisa nempel
+              // sementara audio sudah bunyi.
+              if (player.isLoading && player.playbackError == null) ...[
                 const SizedBox(height: 12),
                 const Row(
                   mainAxisAlignment: MainAxisAlignment.center,
@@ -974,20 +1074,33 @@ class _PlayerPageState extends State<PlayerPage> {
               _buildActionPills(duration),
               const SizedBox(height: 16),
               _buildSleepTimer(),
+              // v0.9.3 (item 5): panel antrean — ketuk untuk buka,
+              // ketuk track untuk lompat ke track itu.
+              if (_queueOpen) ...[
+                const SizedBox(height: 16),
+                _buildQueuePanel(),
+              ],
               if (_trimOpen) ...[
                 const SizedBox(height: 16),
                 _buildTrimPanel(duration),
               ],
+              // v0.9.3 (item 4): kontrol subtitle SELALU tampil —
+              // kalau mode 'mati', inilah jalan kembali untuk
+              // mengaktifkannya (dulu kontrol hilang total dan
+              // Pengaturan tidak punya pemilih mode). Daftar cue
+              // tetap hanya tampil saat subtitle aktif.
+              const SizedBox(height: 16),
+              _buildSubtitleControls(),
               if (_subtitleMode != 'mati') ...[
-                const SizedBox(height: 16),
-                _buildSubtitleControls(),
                 const SizedBox(height: 12),
                 _buildCueList(activeIndex, scale),
               ],
               const SizedBox(height: 16),
               Text(
+                // v0.9.3 (item 3 — tahap integrasi): judul karya di
+                // baris bawah ini ikut diterjemahkan (pipeline sama).
                 'Track ${player.currentIndex + 1} dari ${queue.length}'
-                '${queue.length > 1 ? ' · ${current.work.title}' : ''}',
+                '${queue.length > 1 ? ' · ${_translatedWorkTitle ?? current.work.title}' : ''}',
                 textAlign: TextAlign.center,
                 style: bodyStyle(size: 12, color: WebColors.dim),
               ),
@@ -995,6 +1108,104 @@ class _PlayerPageState extends State<PlayerPage> {
           ),
         ),
       ),
+    );
+        },
+      ),
+    );
+  }
+
+  /// v0.9.3 (item 5): lompat ke track antrean ke-[index] (dipakai
+  /// panel antrean). Callback pemutaran yang sudah diingat service
+  /// dipakai ulang (playIndexStored) — tidak perlu callback baru.
+  Future<void> _playQueueIndex(int index) async {
+    final before = deps.player.currentIndex;
+    _saveHistoryEntry();
+    await deps.player.playIndexStored(index);
+    if (deps.player.currentIndex == before) return;
+    _loadedForIndex = -1;
+    await _maybeLoadSubtitle();
+  }
+
+  /// v0.9.3 (item 5): panel antrean — daftar track, track yang
+  /// sedang diputar ditandai, ketuk untuk lompat.
+  Widget _buildQueuePanel() {
+    final player = deps.player;
+    final queue = player.queue;
+    return Container(
+      decoration: BoxDecoration(
+        color: WebColors.surface,
+        border: Border.all(color: WebColors.border),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+            child: Text(
+              'Antrean (${queue.length})',
+              style: soraStyle(size: 14, weight: FontWeight.bold),
+            ),
+          ),
+          ListView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            itemCount: queue.length,
+            itemBuilder: (context, i) {
+              final item = queue[i];
+              final isCurrent = i == player.currentIndex;
+              return InkWell(
+                onTap: () => _playQueueIndex(i),
+                child: Container(
+                  color:
+                      isCurrent ? WebColors.surface2 : Colors.transparent,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 10,
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(
+                        isCurrent ? Icons.play_arrow : Icons.music_note,
+                        size: 18,
+                        color: isCurrent
+                            ? WebColors.accent
+                            : WebColors.dim,
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              item.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: isCurrent
+                                    ? FontWeight.w600
+                                    : FontWeight.normal,
+                                color: WebColors.text,
+                              ),
+                            ),
+                            Text(
+                              item.workTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: bodyStyle(size: 12, color: WebColors.dim),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+          const SizedBox(height: 8),
+        ],
       ),
     );
   }
@@ -1146,8 +1357,11 @@ class _PlayerPageState extends State<PlayerPage> {
             stream: player.playerStateStream,
             builder: (context, snap) {
               final playing = snap.data?.playing ?? false;
+              // v0.9.3 (item 2): spinner hanya kalau loading DAN belum
+              // bunyi — kalau audio sudah jalan, tampilkan tombol pause.
               final loading = snap.data?.processingState ==
-                  ProcessingState.loading;
+                      ProcessingState.loading &&
+                  !playing;
               if (loading) {
                 return const Padding(
                   padding: EdgeInsets.all(18),
@@ -1174,6 +1388,22 @@ class _PlayerPageState extends State<PlayerPage> {
           icon: const Icon(Icons.skip_next, size: 36),
           color: WebColors.text.withValues(alpha: atEnd ? 0.35 : 1),
           onPressed: atEnd ? null : _next,
+        ),
+        const SizedBox(width: 8),
+        // v0.9.3 (item 4): tombol subtitle (CC) SELALU terlihat di
+        // dekat transport — tidak tergantung mode tersimpan.
+        IconButton(
+          icon: Icon(
+            _subtitleMode == 'mati'
+                ? Icons.closed_caption_off
+                : Icons.closed_caption,
+            size: 26,
+          ),
+          color: _subtitleMode == 'mati'
+              ? WebColors.dim
+              : WebColors.accent,
+          tooltip: 'Subtitle: $_subtitleMode (ketuk untuk ganti)',
+          onPressed: _cycleSubtitleMode,
         ),
       ],
     );
@@ -1225,6 +1455,11 @@ class _PlayerPageState extends State<PlayerPage> {
           },
           child: const Text('Potong'),
         ),
+        FilledButton(
+          style: _queueOpen ? pinkPillStyle() : surfacePillStyle(),
+          onPressed: () => setState(() => _queueOpen = !_queueOpen),
+          child: Text('Antrean (${player.queue.length})'),
+        ),
       ],
     );
   }
@@ -1258,7 +1493,7 @@ class _PlayerPageState extends State<PlayerPage> {
 
   Widget _buildSleepTimer() {
     final player = deps.player;
-    const options = [0, 15, 30, 60];
+    final endOfTrack = player.sleepEndOfTrack;
     return Column(
       children: [
         Row(
@@ -1269,37 +1504,53 @@ class _PlayerPageState extends State<PlayerPage> {
               style: bodyStyle(size: 14, color: WebColors.dim),
             ),
             const SizedBox(width: 8),
-            ...options.map((m) {
-              final active = _sleepMinutes == m;
-              final label = m == 0 ? 'Mati' : '$m mnt';
-              return Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: GestureDetector(
-                  onTap: () => _setSleep(m),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: active ? WebColors.accent : WebColors.surface,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: active ? WebColors.accent : WebColors.border,
-                      ),
-                    ),
-                    child: Text(
-                      label,
-                      style: TextStyle(
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: active ? Colors.white : WebColors.dim,
-                      ),
-                    ),
-                  ),
+            _sleepChip(
+              'Mati',
+              _sleepMinutes == 0 && !endOfTrack,
+              _cancelSleep,
+            ),
+            _sleepChip('Akhir lagu', endOfTrack, _setSleepEndOfTrack),
+          ],
+        ),
+        // v0.9.3 (item 13): slider durasi bebas 5–120 menit (langkah
+        // 5 menit) menggantikan pilihan tetap [0, 15, 30, 60].
+        // Timer dipasang saat jari dilepas (onChangeEnd), bukan tiap
+        // geseran — supaya timer tidak di-reset berkali-kali.
+        Row(
+          children: [
+            Expanded(
+              child: SliderTheme(
+                data: const SliderThemeData(
+                  trackHeight: 6,
+                  thumbShape: RoundSliderThumbShape(enabledThumbRadius: 9),
+                  overlayShape: RoundSliderOverlayShape(overlayRadius: 16),
+                  activeTrackColor: WebColors.accent,
+                  inactiveTrackColor: WebColors.surface2,
+                  thumbColor: Colors.white,
                 ),
-              );
-            }),
+                child: Slider(
+                  value: _sleepSliderMinutes.toDouble(),
+                  min: 5,
+                  max: 120,
+                  divisions: 23,
+                  label: '$_sleepSliderMinutes mnt',
+                  onChanged: (v) => setState(
+                    () => _sleepSliderMinutes = v.round(),
+                  ),
+                  onChangeEnd: (v) => _setSleepTimer(v.round()),
+                ),
+              ),
+            ),
+            SizedBox(
+              width: 68,
+              child: Text(
+                _sleepMinutes > 0
+                    ? '$_sleepMinutes mnt'
+                    : '$_sleepSliderMinutes mnt',
+                textAlign: TextAlign.center,
+                style: bodyStyle(size: 13, color: WebColors.dim),
+              ),
+            ),
           ],
         ),
         if (player.hasSleepTimer)
@@ -1320,7 +1571,45 @@ class _PlayerPageState extends State<PlayerPage> {
               );
             },
           ),
+        if (endOfTrack)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text(
+              'Berhenti di akhir lagu ini',
+              style: TextStyle(
+                color: WebColors.accentDim,
+                fontSize: 13,
+              ),
+            ),
+          ),
       ],
+    );
+  }
+
+  Widget _sleepChip(String label, bool active, VoidCallback onTap) {
+    return Padding(
+      padding: const EdgeInsets.only(right: 6),
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: active ? WebColors.accent : WebColors.surface,
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: active ? WebColors.accent : WebColors.border,
+            ),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+              color: active ? Colors.white : WebColors.dim,
+            ),
+          ),
+        ),
+      ),
     );
   }
 

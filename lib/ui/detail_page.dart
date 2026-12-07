@@ -12,6 +12,7 @@ import '../models/library.dart';
 import '../models/work.dart';
 import '../player/player_service.dart';
 import 'format.dart';
+import 'gallery_page.dart';
 import 'player_page.dart';
 import 'playlists_tab.dart';
 import 'theme.dart';
@@ -40,6 +41,16 @@ class _DetailPageState extends State<DetailPage> {
   /// Diisi sekali setelah track dimuat; judul asli tetap ditampilkan
   /// sebagai sub-baris di bawahnya.
   final Map<String, String> _translatedTitles = {};
+
+  /// Judul karya terjemahan (v0.9.3, item 3): pipeline yang sama
+  /// dengan judul track; tampil sebagai baris utama, judul asli
+  /// sebagai sub-baris.
+  String? _translatedWorkTitle;
+
+  /// Romaji nama VA (nama asli -> romaji, v0.9.3, item 8): kana
+  /// otomatis, kanji lewat Gemini + cache. Nama kanji tanpa romaji
+  /// tidak ada di peta ini — tampil kanji saja.
+  final Map<String, String> _vaRomaji = {};
 
   AppDeps get deps => widget.deps;
   Work get work => widget.work;
@@ -97,30 +108,62 @@ class _DetailPageState extends State<DetailPage> {
     if (mounted) setState(() => _downloaded.addAll(map));
   }
 
-  /// Terjemahkan judul track ke Indonesia (v0.7.0, sekali per halaman,
-  /// hasilnya di-cache di AppDeps). Judul yang tidak mengandung huruf
-  /// Jepang/Cina tidak diterjemahkan. Kalau mesin tidak siap
-  /// (model offline belum diunduh & tanpa kunci Gemini), judul tetap
-  /// Jepang — halaman tidak pernah gagal karena ini.
+  /// Terjemahkan judul track + judul karya ke Indonesia (v0.7.0,
+  /// sekali per halaman, hasilnya di-cache di AppDeps). Judul yang
+  /// tidak mengandung huruf Jepang/Cina tidak diterjemahkan. Kalau
+  /// mesin tidak siap (model offline belum diunduh & tanpa kunci
+  /// Gemini), judul tetap Jepang — halaman tidak pernah gagal
+  /// karena ini.
+  ///
+  /// v0.9.3: judul karya ikut diterjemahkan lewat pipeline yang sama
+  /// (item 3), dan romaji nama VA diselesaikan di sini (item 8).
   Future<void> _translateTitles() async {
-    if (!deps.store.translateTrackTitles) return;
-    final audios = _audios;
-    if (audios.isEmpty) return;
-    try {
-      final translated = await deps.translateTrackTitles(
-        audios.map((a) => a.title).toList(),
-      );
-      if (!mounted) return;
-      final map = <String, String>{};
-      for (final a in audios) {
-        final t = translated[a.title];
-        if (t != null && t.isNotEmpty && t != a.title) {
-          map[a.hash] = t;
+    if (deps.store.translateTrackTitles) {
+      // Judul karya (item 3): pipeline yang sama dengan judul track.
+      try {
+        final translatedWork =
+            await deps.translateTrackTitles([work.title]);
+        final t = translatedWork[work.title];
+        if (mounted && t != null && t.isNotEmpty && t != work.title) {
+          setState(() => _translatedWorkTitle = t);
+        }
+      } catch (_) {
+        // Terjemahan judul karya gagal: tampilkan judul asli saja.
+      }
+      final audios = _audios;
+      if (audios.isNotEmpty) {
+        try {
+          final translated = await deps.translateTrackTitles(
+            audios.map((a) => a.title).toList(),
+          );
+          if (mounted) {
+            final map = <String, String>{};
+            for (final a in audios) {
+              final t = translated[a.title];
+              if (t != null && t.isNotEmpty && t != a.title) {
+                map[a.hash] = t;
+              }
+            }
+            if (map.isNotEmpty) setState(() => _translatedTitles.addAll(map));
+          }
+        } catch (_) {
+          // Terjemahan judul gagal: tampilkan judul asli saja.
         }
       }
-      if (map.isNotEmpty) setState(() => _translatedTitles.addAll(map));
-    } catch (_) {
-      // Terjemahan judul gagal: tampilkan judul asli saja.
+    }
+    // Romaji VA (item 8): kana otomatis, kanji lewat Gemini + cache
+    // kalau ada kunci; tanpa kunci, nama kanji tetap kanji saja.
+    if (work.vas.isNotEmpty) {
+      try {
+        final romaji = await deps.romanizeNames(
+          work.vas.map((v) => v.name).toList(),
+        );
+        if (mounted && romaji.isNotEmpty) {
+          setState(() => _vaRomaji.addAll(romaji));
+        }
+      } catch (_) {
+        // Romaji gagal: tampilkan nama asli saja.
+      }
     }
   }
 
@@ -180,8 +223,53 @@ class _DetailPageState extends State<DetailPage> {
 
   /// Cari tag dari detail: ketuk pill tag, atau tombol "+" biru di
   /// ujung baris tag (seperti situs) untuk mengetik tag sendiri.
-  void _searchTag(String tagName) {
-    deps.requestCatalogSearch('\$tag:$tagName');
+  ///
+  /// v0.9.3 (item 6): nama diselesaikan dulu jadi ID lewat
+  /// `GET /api/tags`, lalu pakai jalur ID yang sama dengan pill tag
+  /// (bukan pencarian nama `$tag:xxx` yang mengembalikan 0 hasil).
+  /// Kalau nama tidak ketemu ID-nya, tampilkan pesan jujur dan tetap
+  /// di halaman ini — jangan hasil acak.
+  Future<void> _searchTag(String tagName) async {
+    final name = tagName.trim();
+    if (name.isEmpty) return;
+    TagRef? tag;
+    try {
+      tag = await deps.resolveTagByName(name);
+    } on UnimplementedError {
+      // Pertahanan: getTags() ada di AsmrApi (kontrak item 6/7).
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Pencarian tag belum tersedia di versi ini.'),
+        ),
+      );
+      return;
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Gagal memuat daftar tag. Periksa koneksi lalu coba lagi.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (!mounted) return;
+    if (tag == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Tag "$name" tidak ditemukan.')),
+      );
+      return;
+    }
+    final id = int.tryParse(tag.id);
+    if (id == null || id <= 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Tag "$name" tidak ditemukan.')),
+      );
+      return;
+    }
+    deps.requestCatalogByTag(id, tag.displayName);
     Navigator.of(context).pop();
   }
 
@@ -654,12 +742,20 @@ class _DetailPageState extends State<DetailPage> {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        work.title,
+                        _translatedWorkTitle ?? work.title,
                         style: soraStyle(
                           size: constraints.maxWidth >= 600 ? 24 : 18,
                           weight: FontWeight.bold,
                         ),
                       ),
+                      // v0.9.3 (item 3): judul asli sebagai sub-baris,
+                      // pola yang sama seperti judul track.
+                      if (_translatedWorkTitle != null)
+                        Text(
+                          work.title,
+                          style:
+                              bodyStyle(size: 12, color: WebColors.dim),
+                        ),
                       if (work.circle != null)
                         Text(
                           work.circle!.name,
@@ -824,7 +920,15 @@ class _DetailPageState extends State<DetailPage> {
                     .toList()
                     .asMap()
                     .entries
-                    .map((e) => vaPill(context, deps, e.value, e.key))
+                    .map(
+                      (e) => vaPill(
+                        context,
+                        deps,
+                        e.value,
+                        e.key,
+                        romaji: _vaRomaji[e.value.name],
+                      ),
+                    )
                     .toList(),
               ),
             ],
@@ -1054,8 +1158,15 @@ class _DetailPageState extends State<DetailPage> {
               ),
             ),
           );
+        } else if (isGalleryImage(node)) {
+          // v0.9.3 (item 19): gambar tidak tampil sebagai baris
+          // sendiri — dikelompokkan per folder jadi SATU baris galeri
+          // di akhir daftar (lihat groupGalleryImages di bawah),
+          // supaya karya ber-frame Live2D tidak menampilkan ribuan
+          // baris mentah.
+          continue;
         } else {
-          // File non-audio: gambar / subtitle / lainnya.
+          // File non-audio: subtitle / gambar tanpa URL / lainnya.
           widgets.add(
             Padding(
               padding: EdgeInsets.only(left: depth * 12, bottom: 4),
@@ -1100,6 +1211,88 @@ class _DetailPageState extends State<DetailPage> {
     }
 
     addNodes(_roots);
+    // v0.9.3 (item 19): satu baris galeri per grup folder (bukan satu
+    // baris per file). Kalau karya tidak punya gambar yang layak
+    // tampil, tidak ada baris galeri sama sekali.
+    final imageGroups = groupGalleryImages(_roots);
+    for (final entry in imageGroups.entries) {
+      widgets.add(_buildGalleryRow(entry.key, entry.value));
+    }
     return widgets;
+  }
+
+  /// Satu baris galeri per grup folder (v0.9.3, item 19): ketuk untuk
+  /// membuka galeri grup itu (geser kiri-kanan, pinch zoom, kualitas
+  /// asli). Badge menunjukkan jumlah gambar di grup.
+  Widget _buildGalleryRow(String groupName, List<TrackNode> images) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 8, bottom: 4),
+      child: InkWell(
+        onTap: () => _openGallery(groupName, images),
+        borderRadius: BorderRadius.circular(8),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+          decoration: BoxDecoration(
+            color: WebColors.surface2,
+            border: Border.all(color: WebColors.border),
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Row(
+            children: [
+              const Icon(
+                Icons.photo_library,
+                size: 18,
+                color: WebColors.dim,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  groupName == 'Gambar' ? 'Galeri' : 'Galeri — $groupName',
+                  style: bodyStyle(size: 13, weight: FontWeight.w600),
+                ),
+              ),
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 8,
+                  vertical: 2,
+                ),
+                decoration: BoxDecoration(
+                  color: WebColors.accent,
+                  borderRadius: BorderRadius.circular(999),
+                ),
+                child: Text(
+                  '${images.length} gambar',
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              const Icon(
+                Icons.chevron_right,
+                size: 18,
+                color: WebColors.dim,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Buka galeri satu grup gambar (v0.9.3, item 19).
+  void _openGallery(String groupName, List<TrackNode> images) {
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => GalleryPage(
+          deps: deps,
+          workTitle: work.title,
+          groupName: groupName,
+          images: images,
+        ),
+      ),
+    );
   }
 }

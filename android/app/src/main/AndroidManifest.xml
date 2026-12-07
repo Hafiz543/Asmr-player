@@ -8,6 +8,13 @@
          di Pengaturan > Suara ASMR > Izin sehingga bisa diaktifkan manual. -->
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
+    <!-- Notifikasi media (v0.9.3, item 15): wajib di Android 13+ supaya
+         notifikasi player audio_service tampil di drawer. Izin runtime —
+         diminta sekali saat pemutaran pertama (lihat
+         lib/player/audio_handler.dart requestNotificationPermission).
+         Tanpa izin ini pun foreground service tetap jalan, hanya
+         notifikasinya tidak tampil di drawer. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <application
         android:label="Suara ASMR"
         android:name="${applicationName}"

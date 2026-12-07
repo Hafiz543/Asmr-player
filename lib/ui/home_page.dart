@@ -2,17 +2,22 @@
 // - Header BIRU: tombol hamburger "Menu" + logo/teks "Kikoeru" di kiri,
 //   ikon search + pemilih "Lang" di kanan. Ketuk search membuka field
 //   teks putih + link "Advanced search" di bawahnya.
-// - Drawer kiri (side nav situs): Library, My Favourites, Playlists,
-//   Circles, Tags, VAs, Random Play, Sleep Mode, Dark Mode (DISABLED,
-//   seperti di situs), About, Settings, Sign up / Login.
+// - Drawer kiri (side nav situs): Circles, Tags, VAs, Random Play,
+//   Sleep Mode, Dark Mode, About, Settings, Sign up / Login.
+//   v0.9.3 (item 12): Library, My Favourites, Playlists DIHAPUS dari
+//   drawer — ketiganya sudah ada di bottom nav.
 // - Menu utama v0.7.0 ala ArchiveTune: Material 3 bottom navigation
 //   bar (Katalog, Favorit, Playlist, Riwayat, Unduhan); Setelan dari
 //   drawer / ikon ⚙. Mini player fixed di ATAS bottom nav.
+// - v0.9.3 (item 14): back di tab root — back pertama pindah ke tab
+//   Katalog, back kedua baru keluar aplikasi (PopScope).
+import 'dart:async';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
 
 import '../app_deps.dart';
+import '../models/work.dart';
 import 'catalog_tab.dart';
 import 'detail_page.dart';
 import 'downloads_tab.dart';
@@ -22,6 +27,7 @@ import 'lang.dart';
 import 'player_page.dart';
 import 'playlists_tab.dart';
 import 'settings_page.dart';
+import 'tags_page.dart';
 import 'theme.dart';
 
 class HomePage extends StatefulWidget {
@@ -30,6 +36,19 @@ class HomePage extends StatefulWidget {
 
   @override
   State<HomePage> createState() => _HomePageState();
+}
+
+/// Satu pilihan dari dialog telusur Circles / Tags / VAs (v0.9.3,
+/// item 6): chip dari karya tersimpan sudah membawa ID-nya; ketikan
+/// bebas hanya membawa nama dan harus diselesaikan jadi ID lewat API
+/// dulu — tidak boleh lagi memakai pencarian nama `$tag:xxx` yang
+/// mengembalikan 0 hasil di API ini.
+class _BrowsePick {
+  const _BrowsePick({this.id, required this.name});
+
+  /// ID tag (angka) / VA (UUID) / circle (angka) — null untuk ketikan.
+  final String? id;
+  final String name;
 }
 
 class _HomePageState extends State<HomePage> {
@@ -83,28 +102,47 @@ class _HomePageState extends State<HomePage> {
   }
 
   /// Dialog telusur Circles / Tags / VAs: ketik nama, atau ketuk chip
-  /// dari karya yang tersimpan. Hasilnya dicari di Katalog dengan
-  /// awalan $circle: / $tag: / $va:.
+  /// dari karya yang tersimpan. Nama diselesaikan dulu jadi ID lewat
+  /// `GET /api/tags|vas|circles`, lalu pakai jalur ID yang sama dengan
+  /// pill (requestCatalogByTag/Va/Circle). Kalau nama tidak ketemu,
+  /// tampilkan pesan jujur — jangan hasil acak.
   Future<void> _browseDialog(String kind) async {
-    final prefix = kind == 'circle'
-        ? '\$circle:'
-        : kind == 'tag'
-            ? '\$tag:'
-            : '\$va:';
     final title = kind == 'circle'
         ? 'Circles'
         : kind == 'tag'
             ? 'Tags'
             : 'VAs';
+    final singular = kind == 'circle'
+        ? 'Circle'
+        : kind == 'tag'
+            ? 'Tag'
+            : 'VA';
     final cached = deps.store.cachedWorks;
-    final names = <String>{};
+    final picks = <_BrowsePick>[];
+    final seenIds = <String>{};
+    void addPick(String id, String name) {
+      if (id.isEmpty || name.isEmpty) return;
+      if (!seenIds.add(id)) return;
+      picks.add(_BrowsePick(id: id, name: name));
+    }
+
     for (final w in cached) {
-      if (kind == 'circle' && w.circle != null) names.add(w.circle!.name);
-      if (kind == 'tag') names.addAll(w.tags.map((t) => t.name));
-      if (kind == 'va') names.addAll(w.vas.map((v) => v.name));
+      if (kind == 'circle' && w.circle != null) {
+        addPick(w.circle!.id, w.circle!.name);
+      }
+      if (kind == 'tag') {
+        for (final t in w.tags) {
+          addPick(t.id, t is TagRef ? t.displayName : t.name);
+        }
+      }
+      if (kind == 'va') {
+        for (final v in w.vas) {
+          addPick(v.id, v.name);
+        }
+      }
     }
     final controller = TextEditingController();
-    final name = await showDialog<String>(
+    final pick = await showDialog<_BrowsePick>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: WebColors.surface,
@@ -120,9 +158,11 @@ class _HomePageState extends State<HomePage> {
                 decoration: InputDecoration(
                   hintText: 'Nama $title…',
                 ),
-                onSubmitted: (v) => Navigator.of(context).pop(v.trim()),
+                onSubmitted: (v) => Navigator.of(context).pop(
+                  _BrowsePick(name: v.trim()),
+                ),
               ),
-              if (names.isNotEmpty) ...[
+              if (picks.isNotEmpty) ...[
                 const SizedBox(height: 12),
                 const Text(
                   'Dari katalog tersimpan:',
@@ -132,9 +172,9 @@ class _HomePageState extends State<HomePage> {
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
-                  children: names.take(12).map((n) {
+                  children: picks.take(12).map((p) {
                     return GestureDetector(
-                      onTap: () => Navigator.of(context).pop(n),
+                      onTap: () => Navigator.of(context).pop(p),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 10,
@@ -144,7 +184,10 @@ class _HomePageState extends State<HomePage> {
                           color: WebColors.tagBg,
                           borderRadius: BorderRadius.circular(999),
                         ),
-                        child: Text(n, style: const TextStyle(fontSize: 12)),
+                        child: Text(
+                          p.name,
+                          style: const TextStyle(fontSize: 12),
+                        ),
                       ),
                     );
                   }).toList(),
@@ -160,16 +203,104 @@ class _HomePageState extends State<HomePage> {
           ),
           FilledButton(
             style: pinkPillStyle(),
-            onPressed: () =>
-                Navigator.of(context).pop(controller.text.trim()),
+            onPressed: () => Navigator.of(context).pop(
+              _BrowsePick(name: controller.text.trim()),
+            ),
             child: Text(_t('search')),
           ),
         ],
       ),
     );
-    if (name == null || name.isEmpty) return;
-    setState(() => _tab = 0);
-    deps.requestCatalogSearch('$prefix$name');
+    if (pick == null || pick.name.isEmpty) return;
+    // Pindah ke tab Katalog hanya kalau ada pencarian yang
+    // benar-benar dikirim — bukan saat nama tidak ditemukan.
+    void goCatalog() {
+      if (mounted) setState(() => _tab = 0);
+    }
+
+    void notFound() {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text('$singular "${pick.name}" tidak ditemukan.'),
+        ),
+      );
+    }
+
+    void loadFailed() {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Gagal memuat daftar. Periksa koneksi lalu coba lagi.',
+          ),
+        ),
+      );
+    }
+
+    try {
+      if (kind == 'tag') {
+        if (pick.id != null) {
+          final id = int.tryParse(pick.id!);
+          if (id != null && id > 0) {
+            goCatalog();
+            deps.requestCatalogByTag(id, pick.name);
+            return;
+          }
+        }
+        final tag = await deps.resolveTagByName(pick.name);
+        if (!mounted) return;
+        if (tag == null) {
+          notFound();
+          return;
+        }
+        final id = int.tryParse(tag.id);
+        if (id == null || id <= 0) {
+          notFound();
+          return;
+        }
+        goCatalog();
+        deps.requestCatalogByTag(id, tag.displayName);
+      } else if (kind == 'va') {
+        if (pick.id != null && pick.id!.isNotEmpty) {
+          goCatalog();
+          deps.requestCatalogByVa(pick.id!, pick.name);
+          return;
+        }
+        final va = await deps.resolveVaByName(pick.name);
+        if (!mounted) return;
+        if (va == null) {
+          notFound();
+          return;
+        }
+        goCatalog();
+        deps.requestCatalogByVa(va.id, va.name);
+      } else {
+        if (pick.id != null) {
+          final id = int.tryParse(pick.id!);
+          if (id != null && id > 0) {
+            goCatalog();
+            deps.requestCatalogByCircle(id, pick.name);
+            return;
+          }
+        }
+        final circle = await deps.resolveCircleByName(pick.name);
+        if (!mounted) return;
+        if (circle == null) {
+          notFound();
+          return;
+        }
+        final id = int.tryParse(circle.id);
+        if (id == null || id <= 0) {
+          notFound();
+          return;
+        }
+        goCatalog();
+        deps.requestCatalogByCircle(id, circle.name);
+      }
+    } catch (_) {
+      loadFailed();
+    }
   }
 
   Future<void> _randomPlay() async {
@@ -224,7 +355,7 @@ class _HomePageState extends State<HomePage> {
         backgroundColor: WebColors.surface,
         title: const Text('Tentang'),
         content: const Text(
-          'Suara ASMR v0.5.0 — pemutar pribadi untuk asmr.one (Kikoeru).\n\n'
+          'Suara ASMR v0.9.3 — pemutar pribadi untuk asmr.one (Kikoeru).\n\n'
           'Bukan aplikasi resmi asmr.one. Dibangun dari nol di Flutter.\n'
           'Jangan dipublikasikan ke Play Store (konten dewasa R18).\n'
           'Dukung kreator aslinya dengan membeli karya di DLsite.',
@@ -241,10 +372,19 @@ class _HomePageState extends State<HomePage> {
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: deps.store,
-      builder: (context, _) {
-        return Scaffold(
+    // v0.9.3 (item 14): back di tab root tidak langsung keluar
+    // aplikasi — back pertama pindah ke tab Katalog, back kedua baru
+    // keluar. Berlaku untuk semua tab (termasuk Pengaturan, yang
+    // adalah tab ke-5 bottom nav, bukan halaman push).
+    return PopScope(
+      canPop: _tab == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _tab != 0) setState(() => _tab = 0);
+      },
+      child: AnimatedBuilder(
+        animation: deps.store,
+        builder: (context, _) {
+          return Scaffold(
           backgroundColor: WebColors.bg,
           appBar: AppBar(
             backgroundColor: WebColors.accent,
@@ -348,7 +488,8 @@ class _HomePageState extends State<HomePage> {
             ),
           ),
         );
-      },
+        },
+      ),
     );
   }
 
@@ -391,6 +532,23 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
+  /// True kalau tampilan gelap sedang aktif (v0.9.3, item 11):
+  /// mode 'dark', atau mode 'system' yang sedang mengikuti HP gelap.
+  bool _isDarkActive() {
+    final mode = deps.store.themeMode;
+    if (mode == 'dark') return true;
+    if (mode == 'light') return false;
+    return MediaQuery.platformBrightnessOf(context) == Brightness.dark;
+  }
+
+  String _themeModeLabel() {
+    return switch (deps.store.themeMode) {
+      'dark' => 'Gelap',
+      'light' => 'Terang',
+      _ => 'Sistem',
+    };
+  }
+
   Drawer _buildDrawer() {
     return Drawer(
       backgroundColor: WebColors.surface,
@@ -410,15 +568,20 @@ class _HomePageState extends State<HomePage> {
                 ),
               ),
             ),
-            _drawerItem(Icons.grid_view, 'Library', () => _goTab(0)),
-            _drawerItem(Icons.favorite, 'My Favourites', () => _goTab(1)),
-            _drawerItem(Icons.queue_music, 'Playlists', () => _goTab(2)),
+            // v0.9.3 (item 12): Library, My Favourites, Playlists
+            // DIHAPUS dari drawer — ketiganya sudah ada di bottom nav.
             _drawerItem(
               Icons.group,
               'Circles',
               () => _browseDialog('circle'),
             ),
-            _drawerItem(Icons.label, 'Tags', () => _browseDialog('tag')),
+            // v0.9.3 (item 7): drawer Tags membuka HALAMAN Tags
+            // (list semua tag abjad + pencarian), bukan dialog.
+            _drawerItem(
+              Icons.label,
+              'Tags',
+              () => unawaited(TagsPage.open(context, deps)),
+            ),
             _drawerItem(Icons.mic, 'VAs', () => _browseDialog('va')),
             _drawerItem(
               Icons.shuffle,
@@ -426,17 +589,21 @@ class _HomePageState extends State<HomePage> {
               () => _randomPlay(),
             ),
             _drawerItem(Icons.bedtime, 'Sleep Mode', () => _sleepMode()),
-            // Dark Mode di situs juga DISABLED (off) — dipertahankan
-            // nonaktif di APK, bukan fitur yang disembunyikan.
+            // v0.9.3 (item 11): Dark Mode AKTIF — saklar ini mengubah
+            // themeMode tersimpan. Pilihan Sistem/Terang/Gelap
+            // selengkapnya ada di Pengaturan. Nilai saklar = apakah
+            // tampilan gelap sedang aktif (mode 'dark', atau 'system'
+            // yang sedang mengikuti HP gelap).
             SwitchListTile(
               secondary: const Icon(Icons.dark_mode, color: WebColors.dim),
               title: const Text('Dark Mode'),
-              subtitle: const Text(
-                'Tidak tersedia di versi ini',
-                style: TextStyle(color: WebColors.dim, fontSize: 12),
+              subtitle: Text(
+                'Mode: ${_themeModeLabel()}',
+                style: const TextStyle(color: WebColors.dim, fontSize: 12),
               ),
-              value: false,
-              onChanged: null,
+              value: _isDarkActive(),
+              onChanged: (v) =>
+                  unawaited(deps.store.setThemeMode(v ? 'dark' : 'light')),
             ),
             const Divider(),
             _drawerItem(Icons.info_outline, 'About', () => _showAbout()),

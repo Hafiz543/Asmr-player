@@ -2,7 +2,7 @@ name: asmr_player
 description: "Pemutar ASMR online pribadi dengan subtitle terjemahan Indonesia."
 # Proyek pribadi, jangan dipublikasikan ke pub.dev / Play Store.
 publish_to: 'none'
-version: 0.9.2+15
+version: 0.9.3+16
 
 environment:
   sdk: ^3.13.7
@@ -19,6 +19,13 @@ dependencies:
   # aplikasi diminimize) — akan dikembalikan belakangan lewat
   # audio_service langsung kalau streaming terbukti jalan.
   just_audio: ^0.10.5
+  # Notifikasi media + putar di background (v0.9.3, item 15):
+  # audio_service LANGSUNG (bukan just_audio_background — plugin itu
+  # yang melempar "single player instance" di v0.8.4/v0.9.0/v0.9.1
+  # dan sudah dihapus v0.9.2). Handler pembungkus ada di
+  # lib/player/audio_handler.dart; SATU AudioPlayer seumur hidup
+  # aplikasi tetap dipertahankan (PlayerService).
+  audio_service: ^0.18.19
   # HTTP (API asmr.one + unduh file) + gambar cover.
   dio: ^5.9.0
   cached_network_image: ^3.4.1

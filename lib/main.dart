@@ -15,6 +15,13 @@
 // untuk v0.9.2; background play akan dikembalikan belakangan lewat
 // `audio_service` langsung kalau streaming terbukti jalan.
 //
+// v0.9.3 (item 15): streaming TERBUKTI jalan di HP Fiz (v0.9.2,
+// 2026-12-07 21:21), jadi background play dikembalikan — lewat
+// `audio_service` langsung, BUKAN just_audio_background (lihat
+// lib/player/audio_handler.dart). Init-nya fire-and-forget +
+// timeout 5 detik di bawah, supaya frame pertama tidak pernah
+// tertahan seperti v0.1/v0.2.
+//
 // Aturan startup sekarang — apa yang di-await sebelum runApp, dengan
 // timeout-nya:
 //  - TIDAK ADA await jaringan, TIDAK ADA init plugin audio, TIDAK ADA
@@ -38,8 +45,10 @@ import 'package:path_provider/path_provider.dart';
 
 import 'api/asmr_api.dart';
 import 'app_deps.dart';
+import 'player/audio_handler.dart';
 import 'player/player_service.dart';
 import 'services/app_store.dart';
+import 'services/audio_cache.dart';
 import 'services/download_service.dart';
 import 'subtitle/bergamot_translator.dart';
 import 'subtitle/model_download_service.dart';
@@ -108,6 +117,34 @@ Future<void> main() async {
   // v0.9.2: PlayerService tanpa init background — player dibuat malas
   // saat first play (lihat PlayerService).
   final player = PlayerService();
+  // v0.9.3 (item 20 — tahap integrasi): salurkan kualitas streaming
+  // tersimpan ke service. Default service sudah 'smooth', jadi
+  // pemanggilan ini no-op kalau tersimpan 'smooth'; kalau tersimpan
+  // 'quality', service langsung memakai urutan itu.
+  unawaited(player.setStreamingQuality(loadedStore.streamingQuality));
+  // v0.9.3 (item 18): SATU instance AudioCache dipakai bersama oleh
+  // AppDeps (localPathFor + maybeCacheTrack) dan DownloadService
+  // (unduh eksplisit mengecek cache dulu) — supaya tidak ada dua
+  // cache yang saling tidak tahu.
+  final audioCache = AudioCache(api);
+  // v0.9.3 (item 15): notifikasi media + putar di background lewat
+  // audio_service LANGSUNG (bukan just_audio_background — plugin itu
+  // dihapus v0.9.2 dan JANGAN PERNAH dikembalikan). Fire-and-forget
+  // + timeout keras 5 detik, tidak pernah menahan frame pertama
+  // (pelajaran v0.1/v0.2); kalau init gagal, aplikasi tetap jalan
+  // tanpa notifikasi. Handler membungkus SATU AudioPlayer milik
+  // PlayerService — tidak ada player kedua.
+  unawaited(
+    initAsmrAudioService(
+      player,
+      artUriFor: (item) => Uri.parse(api.coverUrl(item.work.idPadded)),
+    )
+        .timeout(
+          const Duration(seconds: 5),
+          onTimeout: () => null,
+        )
+        .catchError((_) => null),
+  );
   // v0.8.0: penerjemah offline ML Kit (plugin native sendiri) +
   // cadangan Bergamot (model manual) + service unduhan background.
   // Folder model Bergamot di penyimpanan aplikasi. getApplication-
@@ -132,12 +169,32 @@ Future<void> main() async {
     api: api,
     store: store,
     player: player,
-    downloads: DownloadService(api),
+    downloads: DownloadService(api, audioCache: audioCache),
     translator: GeminiTranslator(),
     offlineTranslator: offlineTranslator,
     modelDownloadService: modelDownloadService,
     bergamotTranslator: bergamot,
+    audioCache: audioCache,
   );
+  // v0.9.3 (item 18): cache otomatis — begitu track BERHASIL mulai
+  // diputar (hook PlayerService.onTrackStarted), unduh di background
+  // ke cache supaya pemutaran berikutnya tidak load ulang. Track yang
+  // sudah diunduh eksplisit tidak diduplikasi ke cache (file lokalnya
+  // sudah ada). Gagal cache tidak pernah mengganggu pemutaran.
+  player.onTrackStarted = (item) {
+    unawaited(
+      deps.downloads.isDownloaded(item.work, item.track).then((downloaded) {
+        if (downloaded) return null;
+        return audioCache.maybeCacheTrack(item.work, item.track);
+      }).catchError((_) => null),
+    );
+  };
+  // v0.9.3 (item 23 — tahap integrasi): pindahkan unduhan lama dari
+  // folder internal (lokasi sebelum v0.9.3) ke folder eksternal baru,
+  // sekali saat startup. Fire-and-forget: gagal/tidak ada file lama
+  // tidak mengganggu startup; file yang namanya sudah ada di folder
+  // baru dilewati.
+  unawaited(deps.downloads.migrateLegacyDownloads().catchError((_) => 0));
   unawaited(api.loginGuestBackground());
   // v0.8.0: lanjutkan unduhan model yang tertunda dari sesi
   // sebelumnya (di background, tidak memblokir UI).
@@ -208,12 +265,26 @@ class AsmrApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    // Tema terang ala asmr.one (bukan gelap seperti web v0.4).
-    return MaterialApp(
-      title: 'Suara ASMR',
-      debugShowCheckedModeBanner: false,
-      theme: webTheme(),
-      home: HomePage(deps: deps),
+    // v0.9.3 (item 11 — tahap integrasi): themeMode tersimpan
+    // (AppStore.themeMode: 'system' | 'light' | 'dark') disambungkan
+    // ke MaterialApp — tema terang webTheme(), gelap webThemeDark().
+    // AnimatedBuilder supaya ganti tema dari Pengaturan / drawer
+    // langsung berlaku tanpa restart. Catatan jujur: banyak layar
+    // masih memakai warna WebColors.* hardcode (bukan Theme.of),
+    // jadi tema gelap baru terasa penuh setelah warna-warna itu
+    // dimigrasikan — di luar lingkup v0.9.3.
+    return AnimatedBuilder(
+      animation: deps.store,
+      builder: (context, _) {
+        return MaterialApp(
+          title: 'Suara ASMR',
+          debugShowCheckedModeBanner: false,
+          theme: webTheme(),
+          darkTheme: webThemeDark(),
+          themeMode: themeModeFromString(deps.store.themeMode),
+          home: HomePage(deps: deps),
+        );
+      },
     );
   }
 }

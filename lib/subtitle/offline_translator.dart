@@ -1,5 +1,6 @@
 import 'bergamot_translator.dart';
 import 'native_translator_engine.dart';
+import 'romaji.dart';
 
 /// Mode terjemahan subtitle (dipilih di Pengaturan, tersimpan lokal).
 enum TranslationMode { auto, offline, gemini }
@@ -331,78 +332,209 @@ class OfflineTranslator {
   /// (AppDeps.translateTrackTitles), BUKAN untuk subtitle — baris
   /// subtitle yang tidak berubah (seruan, nama) tidak boleh
   /// diterjemahkan ulang sebagai bahasa Cina.
+  ///
+  /// v0.9.3 — perbaikan judul campuran (item 1):
+  /// 1. Deteksi bahasa per baris: baris yang mayoritas hurufnya Han
+  ///    ([isChineseDominant]) langsung jalur Cina, jangan lewat Jepang.
+  /// 2. Kalau hasil jalur pertama masih mengandung huruf CJK, jalur
+  ///    kedua dicoba juga dan dipakai hasil yang PALING SEDIKIT sisa
+  ///    huruf CJK-nya — jadi terjemahan Jepang setengah-setengah
+  ///    (mis. "...tertiduran" nyelip di tengah Cina) kalah dari hasil
+  ///    Cina yang utuh.
+  /// 3. Tanpa [tryChineseFallback] (subtitle), perilaku lama
+  ///    dipertahankan: semua baris lewat jalur Jepang saja.
   Future<List<String>?> translateBatch(
     List<String> lines, {
     bool tryChineseFallback = false,
   }) async {
     if (lines.isEmpty) return const [];
-    List<String>? primary;
-    if (!await checkModels()) {
-      final fallback = bergamotFallback;
-      if (fallback != null) {
-        primary = await fallback.translateBatch(lines);
-        if (primary == null) return null;
-      } else {
-        return null;
+    return _translateCores(lines, tryChineseFallback: tryChineseFallback);
+  }
+
+  /// Terjemahkan inti-inti judul / baris dengan pemilihan jalur per
+  /// baris (lihat [translateBatch]). Mengembalikan null kalau TIDAK
+  /// ADA satu pun jalur terjemah yang siap (pemanggil menampilkan
+  /// petunjuk "Unduh model dulu"); baris yang jalurnya tidak siap
+  /// dikembalikan apa adanya, bukan null.
+  Future<List<String>?> _translateCores(
+    List<String> cores, {
+    required bool tryChineseFallback,
+  }) async {
+    final mlJaReady = await checkModels();
+    final mlZhReady = await checkChineseModels();
+    final out = List<String>.from(cores);
+    var anyPath = false;
+
+    Future<List<String>?> run(String lang, List<String> texts) async {
+      if (lang == 'ja') {
+        if (mlJaReady) {
+          final r = <String>[];
+          for (final t in texts) {
+            try {
+              r.add(await _engine.translateText(t));
+            } catch (_) {
+              r.add(t);
+            }
+          }
+          return r;
+        }
+        return bergamotFallback?.translateBatchFrom(texts, 'ja');
       }
-    } else {
-      primary = <String>[];
-      for (final line in lines) {
-        if (line.trim().isEmpty) {
-          primary.add(line);
-          continue;
+      if (mlZhReady) {
+        final r = <String>[];
+        for (final t in texts) {
+          try {
+            r.add(await _engine.translateTextFrom(t, chineseBcp));
+          } catch (_) {
+            r.add(t);
+          }
         }
-        try {
-          primary.add(await _engine.translateText(line));
-        } catch (_) {
-          primary.add(line);
-        }
+        return r;
+      }
+      return bergamotFallback?.translateBatchFrom(texts, 'zh');
+    }
+
+    // Jalur pertama per baris: Cina kalau mayoritas huruf Han (hanya
+    // dalam mode judul), Jepang untuk sisanya — dan selalu Jepang
+    // untuk subtitle (tryChineseFallback mati).
+    final primaryLang = cores
+        .map(
+          (c) => tryChineseFallback && isChineseDominant(c) ? 'zh' : 'ja',
+        )
+        .toList();
+    for (final lang in const ['ja', 'zh']) {
+      final idxs = [
+        for (var i = 0; i < cores.length; i++)
+          if (primaryLang[i] == lang && cores[i].trim().isNotEmpty) i,
+      ];
+      if (idxs.isEmpty) continue;
+      final res = await run(lang, idxs.map((i) => cores[i]).toList());
+      if (res == null) continue;
+      anyPath = true;
+      for (var k = 0; k < idxs.length && k < res.length; k++) {
+        out[idxs[k]] = res[k];
       }
     }
-    if (!tryChineseFallback) return primary;
-    // Fallback Cina: hanya baris yang tidak berubah oleh jalur Jepang.
-    final unchangedIdx = <int>[];
-    for (var i = 0; i < lines.length; i++) {
-      if (lines[i].trim().isNotEmpty &&
-          primary[i].trim() == lines[i].trim()) {
-        unchangedIdx.add(i);
+    if (!anyPath) return null;
+    if (!tryChineseFallback) return out;
+    // Jalur kedua: hanya baris yang hasil pertamanya masih
+    // mengandung huruf CJK — bandingkan, pakai yang paling sedikit
+    // sisa huruf CJK-nya.
+    final secondIdx = <int>[];
+    final secondLang = <String>[];
+    for (var i = 0; i < cores.length; i++) {
+      if (cores[i].trim().isEmpty) continue;
+      if (cjkRatio(out[i]) > 0 && cjkRatio(cores[i]) > 0) {
+        secondIdx.add(i);
+        secondLang.add(primaryLang[i] == 'ja' ? 'zh' : 'ja');
       }
     }
-    if (unchangedIdx.isEmpty) return primary;
-    final zhLines = unchangedIdx.map((i) => lines[i]).toList();
-    final zhOut = await _translateChinese(zhLines);
-    if (zhOut == null) return primary;
-    final out = List<String>.from(primary);
-    for (var k = 0; k < unchangedIdx.length && k < zhOut.length; k++) {
-      final t = zhOut[k].trim();
-      if (t.isNotEmpty && t != lines[unchangedIdx[k]].trim()) {
-        out[unchangedIdx[k]] = zhOut[k];
+    for (final lang in const ['ja', 'zh']) {
+      final idxs = [
+        for (var k = 0; k < secondIdx.length; k++)
+          if (secondLang[k] == lang) secondIdx[k],
+      ];
+      if (idxs.isEmpty) continue;
+      final res = await run(lang, idxs.map((i) => cores[i]).toList());
+      if (res == null) continue;
+      for (var k = 0; k < idxs.length && k < res.length; k++) {
+        final cand = res[k];
+        if (cand.trim().isNotEmpty &&
+            cand.trim() != cores[idxs[k]].trim() &&
+            cjkRatio(cand) < cjkRatio(out[idxs[k]])) {
+          out[idxs[k]] = cand;
+        }
       }
     }
     return out;
   }
 
-  /// Terjemahkan [lines] dari Cina ke Indonesia: ML Kit model Cina
-  /// dulu (kalau siap), kalau tidak Bergamot zh-en→en-id (model
-  /// manual). Mengembalikan null kalau tidak ada jalur Cina yang
-  /// siap — pemanggil memakai hasil jalur Jepang apa adanya.
-  Future<List<String>?> _translateChinese(List<String> lines) async {
-    if (await checkChineseModels()) {
-      final out = <String>[];
-      for (final line in lines) {
-        try {
-          out.add(await _engine.translateTextFrom(line, chineseBcp));
-        } catch (_) {
-          out.add(line);
-        }
+  /// Pecah judul file jadi prefix + inti + ekstensi (v0.9.3, item 1):
+  /// "tr01_I 是少爷的执事.mp3" -> prefix "tr01_I ", inti "是少爷的执事",
+  /// ekstensi ".mp3". Hanya inti yang dikirim ke mesin terjemah;
+  /// prefix dan ekstensi ditempel lagi sesudahnya
+  /// ([TitleParts.reassemble]) supaya tidak ikut diterjemahkan.
+  static final _fileExtRe =
+      RegExp(r'\.(mp3|wav|flac|m4a|ogg|aac)$', caseSensitive: false);
+  static final _trackPrefixRe =
+      RegExp(r'^tr\d{1,3}[_\- ]?', caseSensitive: false);
+  static final _prefixLetterRe = RegExp(r'^[A-Za-z][\s　]+');
+
+  static TitleParts splitTitleParts(String title) {
+    var rest = title;
+    var suffix = '';
+    final ext = _fileExtRe.firstMatch(rest);
+    if (ext != null) {
+      suffix = ext.group(0)!;
+      rest = rest.substring(0, ext.start);
+    }
+    var prefix = '';
+    final pm = _trackPrefixRe.firstMatch(rest);
+    if (pm != null) {
+      prefix = pm.group(0)!;
+      rest = rest.substring(pm.end);
+      // "tr01_I ..." — satu huruf setelah prefix ikut dibuang.
+      final lm = _prefixLetterRe.firstMatch(rest);
+      if (lm != null) {
+        prefix += lm.group(0)!;
+        rest = rest.substring(lm.end);
       }
-      return out;
     }
-    final fallback = bergamotFallback;
-    if (fallback != null) {
-      return fallback.translateBatchFrom(lines, chineseBcp);
+    return TitleParts(prefix: prefix, core: rest, suffix: suffix);
+  }
+
+  /// true kalau [translatedTitle] masih >50% huruf CJK — hasil
+  /// setengah jadi yang TIDAK boleh di-cache (v0.9.3, item 1).
+  /// Rasio dihitung pada INTI judul (tanpa prefix tr01_ / ekstensi
+  /// .mp3) supaya pembungkus nama file tidak mengencerkan hitungan:
+  /// mis. "tr01_I 是少爷的执事兼性 tertiduran,四之宫和子" hanya 33%
+  /// CJK kalau dihitung utuh, tapi 54% pada intinya.
+  static bool isMostlyCjk(String translatedTitle) {
+    final parts = splitTitleParts(translatedTitle);
+    final core = parts.hasCore ? parts.core : translatedTitle;
+    return cjkRatio(core) > 0.5;
+  }
+
+  /// Jumlah huruf CJK (kana / kanji / hangul) di [text].
+  static int countCjkChars(String text) {
+    var n = 0;
+    for (final r in text.runes) {
+      if (isCjkRune(r)) n++;
     }
-    return null;
+    return n;
+  }
+
+  /// Rasio huruf CJK terhadap semua karakter non-spasi (0.0–1.0).
+  /// Dipakai aturan terima terjemahan: hasil dengan rasio > 0.5
+  /// dianggap masih setengah jadi dan TIDAK di-cache (v0.9.3).
+  static double cjkRatio(String text) {
+    var total = 0;
+    var cjk = 0;
+    for (final r in text.runes) {
+      if (String.fromCharCode(r).trim().isEmpty) continue;
+      total++;
+      if (isCjkRune(r)) cjk++;
+    }
+    if (total == 0) return 0;
+    return cjk / total;
+  }
+
+  /// true kalau huruf Han (Cina) lebih banyak daripada kana — baris
+  /// seperti ini langsung jalur Cina, bukan Jepang (v0.9.3, item 1).
+  /// Judul Jepang biasa (kanji + hiragana) punya kana yang cukup
+  /// sehingga tetap jalur Jepang dulu; penentunya akhir tetap
+  /// perbandingan hasil kedua jalur di [_translateCores].
+  static bool isChineseDominant(String text) {
+    var han = 0;
+    var kana = 0;
+    for (final r in text.runes) {
+      if (isKanjiRune(r)) {
+        han++;
+      } else if (isKanaRune(r)) {
+        kana++;
+      }
+    }
+    return han > 0 && han > kana;
   }
 
   Future<void> dispose() => _engine.close();
@@ -417,4 +549,25 @@ class ModelDownloadResult {
 
   /// Pesan diagnosis kegagalan (null kalau sukses).
   final String? error;
+}
+
+/// Satu judul file yang dipecah untuk diterjemahkan (v0.9.3, item 1):
+/// prefix (mis. "tr01_I ") + inti + ekstensi (mis. ".mp3"). Hanya
+/// [core] yang diterjemahkan; [reassemble] menempelkan kembali
+/// prefix dan ekstensi sesudahnya.
+class TitleParts {
+  const TitleParts({
+    required this.prefix,
+    required this.core,
+    required this.suffix,
+  });
+
+  final String prefix;
+  final String core;
+  final String suffix;
+
+  bool get hasCore => core.trim().isNotEmpty;
+
+  String reassemble(String translatedCore) =>
+      '$prefix$translatedCore$suffix';
 }

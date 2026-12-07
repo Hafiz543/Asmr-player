@@ -1,6 +1,7 @@
 // Pengaturan ala web (5 seksi + seksi ke-6 "Pembaruan aplikasi" khas
 // APK yang dipertahankan). Gelap saja — tidak ada pilihan tema terang.
 // Max width 672px.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -13,6 +14,7 @@ import 'package:file_picker/file_picker.dart';
 
 import '../api/asmr_api.dart';
 import '../app_deps.dart';
+import '../services/audio_cache.dart';
 import '../services/update_checker.dart';
 import '../subtitle/bergamot_translator.dart';
 import '../subtitle/model_download_service.dart';
@@ -68,6 +70,16 @@ class _SettingsTabState extends State<SettingsTab> {
   bool _dual = true;
   double _scale = 1.0;
   int _offsetMs = 0;
+  // v0.9.3: mode subtitle (item 4) + tema (item 11) + blacklist (item 21)
+  // + kualitas streaming (item 20).
+  String _subtitleMode = 'asli';
+  String _themeMode = 'system';
+  String _streamingQuality = 'smooth';
+  late final TextEditingController _tagController;
+  // v0.9.3: folder unduhan + cache audio (item 18 + 23).
+  String? _downloadFolderPath;
+  int? _audioCacheSize;
+  bool _clearingAudioCache = false;
   bool _accountConnected = false;
   String _accountLabel = '';
   bool _checkingAccount = false;
@@ -91,9 +103,15 @@ class _SettingsTabState extends State<SettingsTab> {
     _dual = deps.store.subtitleDual;
     _scale = deps.store.subtitleScale;
     _offsetMs = deps.store.subtitleOffsetMs;
+    _subtitleMode = deps.store.subtitleMode;
+    _themeMode = deps.store.themeMode;
+    _streamingQuality = deps.store.streamingQuality;
+    _tagController = TextEditingController();
     _accountConnected = deps.store.accountToken.isNotEmpty;
     _accountLabel = deps.store.accountName;
     _refreshOfflineStatus();
+    _refreshDownloadFolder();
+    _refreshAudioCacheSize();
   }
 
   @override
@@ -101,7 +119,224 @@ class _SettingsTabState extends State<SettingsTab> {
     _keyController.dispose();
     _tokenController.dispose();
     _proxyController.dispose();
+    _tagController.dispose();
     super.dispose();
+  }
+
+  /// Path folder unduhan (item 23) — dimuat sekali saat halaman dibuka.
+  Future<void> _refreshDownloadFolder() async {
+    try {
+      final path = await deps.downloads.downloadFolderPath;
+      if (!mounted) return;
+      setState(() => _downloadFolderPath = path);
+    } catch (_) {}
+  }
+
+  /// Ukuran cache audio (item 18) — dimuat saat halaman dibuka dan
+  /// sesudah cache dibersihkan.
+  Future<void> _refreshAudioCacheSize() async {
+    try {
+      final size = await AudioCache(deps.api).cacheSizeBytes();
+      if (!mounted) return;
+      setState(() => _audioCacheSize = size);
+    } catch (_) {}
+  }
+
+  /// Tag yang dikenal aplikasi (id → nama), dari karya favorit +
+  /// katalog tersimpan — dipakai untuk memilih tag blacklist tanpa
+  /// endpoint daftar tag (item 21). Nama dicari di sini; kalau tidak
+  /// ketemu, pengguna memasukkan ID tag (angka).
+  Map<int, String> get _knownTags {
+    final out = <int, String>{};
+    for (final w in [
+      ...deps.store.favoriteWorks,
+      ...deps.store.cachedWorks,
+    ]) {
+      for (final t in w.tags) {
+        // NamedRef.id berupa String — hanya tag dengan ID angka yang
+        // bisa masuk blacklist (filter memakai tag.id int).
+        final id = int.tryParse(t.id);
+        if (id != null) out.putIfAbsent(id, () => t.name);
+      }
+    }
+    return out;
+  }
+
+  Future<void> _addBlockedTag(int id) async {
+    await deps.store.addBlockedTagId(id);
+    _tagController.clear();
+    if (mounted) setState(() {});
+  }
+
+  /// Tambah tag blacklist dari ketikan: angka = ID tag langsung,
+  /// nama = dicocokkan ke tag yang dikenal (favorit/katalog
+  /// tersimpan). Kalau nama cocok ke beberapa tag, pengguna memilih
+  /// dari dialog; kalau tidak ada yang cocok, beri tahu jujur.
+  Future<void> _addBlockedTagFromInput() async {
+    final input = _tagController.text.trim();
+    if (input.isEmpty) return;
+    final asId = int.tryParse(input);
+    if (asId != null) {
+      await _addBlockedTag(asId);
+      return;
+    }
+    final needle = input.toLowerCase();
+    final matches = _knownTags.entries
+        .where((e) => e.value.toLowerCase().contains(needle))
+        .toList()
+      ..sort((a, b) => a.value.compareTo(b.value));
+    if (matches.isEmpty) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Tag "$input" tidak ditemukan di karya favorit / katalog '
+            'tersimpan. Masukkan ID tag (angka) — mis. BL = 37.',
+          ),
+        ),
+      );
+      return;
+    }
+    if (matches.length == 1) {
+      await _addBlockedTag(matches.first.key);
+      return;
+    }
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: WebColors.surface,
+        title: Text(
+          'Pilih tag',
+          style: soraStyle(size: 16, weight: FontWeight.bold),
+        ),
+        content: SizedBox(
+          width: double.maxFinite,
+          child: ListView(
+            shrinkWrap: true,
+            children: [
+              for (final m in matches)
+                ListTile(
+                  title: Text(m.value, style: bodyStyle(size: 14)),
+                  subtitle: Text(
+                    'ID ${m.key}',
+                    style: bodyStyle(size: 12, color: WebColors.dim),
+                  ),
+                  onTap: () => Navigator.of(context).pop(m.key),
+                ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Batal', style: TextStyle(color: WebColors.dim)),
+          ),
+        ],
+      ),
+    );
+    if (picked != null) await _addBlockedTag(picked);
+  }
+
+  /// Buka folder unduhan di file manager (item 23). Coba dulu URI
+  /// dokumen folder itu di aplikasi Files Android; kalau tidak bisa,
+  /// coba URI file://; kalau dua-duanya gagal, salin path-nya dan
+  /// beri tahu pengguna (perilaku file manager beda-beda per HP —
+  /// perlu tes HP).
+  Future<void> _openDownloadFolder() async {
+    final path = _downloadFolderPath ??
+        await deps.downloads.downloadFolderPath;
+    final docUri = _documentUriFor(path);
+    var opened = false;
+    try {
+      if (docUri != null) {
+        opened = await launchUrl(
+          Uri.parse(docUri),
+          mode: LaunchMode.externalApplication,
+        );
+      }
+    } catch (_) {}
+    if (!opened) {
+      try {
+        opened = await launchUrl(
+          Uri.directory(path),
+          mode: LaunchMode.externalApplication,
+        );
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    if (opened) return;
+    await Clipboard.setData(ClipboardData(text: path));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          'File manager tidak bisa dibuka otomatis — path folder '
+          'disalin: $path',
+        ),
+        duration: const Duration(seconds: 5),
+      ),
+    );
+  }
+
+  /// URI dokumen `content://.../document/primary:...` untuk satu path
+  /// di bawah `/Android/data/` — null kalau path bukan di sana.
+  String? _documentUriFor(String path) {
+    const marker = '/Android/data/';
+    final i = path.indexOf(marker);
+    if (i < 0) return null;
+    final rel = path.substring(i + marker.length);
+    final encoded = Uri.encodeComponent(rel);
+    return 'content://com.android.externalstorage.documents'
+        '/document/primary%3A$encoded';
+  }
+
+  /// Hapus cache audio (item 18) setelah konfirmasi: file milik karya
+  /// favorit dan yang sudah di-download dipertahankan.
+  Future<void> _clearAudioCache() async {
+    final size = _audioCacheSize;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        backgroundColor: WebColors.surface,
+        title: Text(
+          'Hapus cache audio?',
+          style: soraStyle(size: 16, weight: FontWeight.bold),
+        ),
+        content: Text(
+          'Menghapus ${size == null ? 'isi' : formatSize(size)} cache audio.'
+          '\nLagu dari karya favorit dan yang sudah di-download TIDAK '
+          'dihapus.',
+          style: bodyStyle(size: 14),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('Batal', style: TextStyle(color: WebColors.dim)),
+          ),
+          FilledButton(
+            style: pinkPillStyle(),
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('Hapus'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    setState(() => _clearingAudioCache = true);
+    try {
+      final deleted = await AudioCache(deps.api).clearAudioCache(
+        favoriteWorkIds: deps.store.favorites,
+        downloadedFileNames:
+            deps.store.downloadRecords.map((r) => r.fileName).toSet(),
+      );
+      await _refreshAudioCacheSize();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Cache audio dihapus: $deleted file')),
+      );
+    } finally {
+      if (mounted) setState(() => _clearingAudioCache = false);
+    }
   }
 
   Future<void> _refreshOfflineStatus() async {
@@ -554,6 +789,189 @@ class _SettingsTabState extends State<SettingsTab> {
                 ),
               ],
             ),
+            const SizedBox(height: 16),
+            // v0.9.3 (item 4): pemilih mode subtitle — sebelumnya mode
+            // 'mati' tidak bisa dikembalikan dari mana pun, karena
+            // kontrol subtitle di pemutar hilang saat mode 'mati' dan
+            // Pengaturan tidak punya pemilihnya.
+            Text(
+              'Mode subtitle: ${_subtitleMode == 'mati' ? 'Mati' : _subtitleMode == 'indonesia' ? 'Indonesia' : 'Asli'}',
+              style: bodyStyle(size: 14),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final m in const [
+                  ('mati', 'Mati'),
+                  ('asli', 'Asli'),
+                  ('indonesia', 'Indonesia'),
+                ])
+                  GestureDetector(
+                    onTap: () async {
+                      setState(() => _subtitleMode = m.$1);
+                      await deps.store.setSubtitleMode(m.$1);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _subtitleMode == m.$1
+                            ? WebColors.accent
+                            : WebColors.surface,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: _subtitleMode == m.$1
+                              ? WebColors.accent
+                              : WebColors.border,
+                        ),
+                      ),
+                      child: Text(
+                        m.$2,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: _subtitleMode == m.$1
+                              ? Colors.white
+                              : WebColors.dim,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Mati = tidak ada subtitle di pemutar. Asli = bahasa asli '
+              'file subtitle. Indonesia = hasil terjemahan.',
+              style: TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
+            const SizedBox(height: 32),
+            // v0.9.3 (item 11): pilihan tema — tersimpan di store dan
+            // disambungkan ke MaterialApp (themeMode) tahap integrasi,
+            // jadi berlaku langsung tanpa restart.
+            sectionTitle('Tema'),
+            Text(
+              'Tema tampilan: ${_themeMode == 'dark' ? 'Gelap' : _themeMode == 'light' ? 'Terang' : 'Sistem'}',
+              style: bodyStyle(size: 14),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final m in const [
+                  ('system', 'Sistem'),
+                  ('light', 'Terang'),
+                  ('dark', 'Gelap'),
+                ])
+                  GestureDetector(
+                    onTap: () async {
+                      setState(() => _themeMode = m.$1);
+                      await deps.store.setThemeMode(m.$1);
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _themeMode == m.$1
+                            ? WebColors.accent
+                            : WebColors.surface,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: _themeMode == m.$1
+                              ? WebColors.accent
+                              : WebColors.border,
+                        ),
+                      ),
+                      child: Text(
+                        m.$2,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: _themeMode == m.$1
+                              ? Colors.white
+                              : WebColors.dim,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Sistem = mengikuti tema HP. Pilihan tersimpan dan '
+              'langsung berlaku.',
+              style: TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
+            const SizedBox(height: 32),
+            // v0.9.3 (item 20): Streaming quality — saklar PERILAKU
+            // pemutar (buffering/pengambilan), BUKAN kualitas file:
+            // URL stream sama di kedua pilihan (terverifikasi web).
+            sectionTitle('Pemutar'),
+            Text(
+              'Streaming quality: ${_streamingQuality == 'quality' ? 'Quality first' : 'Smooth first'}',
+              style: bodyStyle(size: 14),
+            ),
+            const SizedBox(height: 8),
+            Wrap(
+              spacing: 8,
+              children: [
+                for (final m in const [
+                  ('quality', 'Quality first'),
+                  ('smooth', 'Smooth first'),
+                ])
+                  GestureDetector(
+                    onTap: () async {
+                      setState(() => _streamingQuality = m.$1);
+                      await deps.store.setStreamingQuality(m.$1);
+                      // v0.9.3 (item 20 — tahap integrasi): salurkan
+                      // ke service — kalau lagu sedang jalan, sumber
+                      // di-reload dengan posisi dipertahankan (lihat
+                      // PlayerService.setStreamingQuality).
+                      unawaited(deps.player.setStreamingQuality(m.$1));
+                    },
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 8,
+                      ),
+                      decoration: BoxDecoration(
+                        color: _streamingQuality == m.$1
+                            ? WebColors.accent
+                            : WebColors.surface,
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: _streamingQuality == m.$1
+                              ? WebColors.accent
+                              : WebColors.border,
+                        ),
+                      ),
+                      child: Text(
+                        m.$2,
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: _streamingQuality == m.$1
+                              ? Colors.white
+                              : WebColors.dim,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(
+              'Bukan kualitas file — stream yang diputar tetap file '
+              'asli yang sama di kedua pilihan. Yang berubah adalah '
+              'perilaku buffering pemutar. Sama seperti web asmr.one '
+              '(bawaan: Smooth first).',
+              style: TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
             const SizedBox(height: 32),
             sectionTitle('Terjemahan Gemini'),
             const Text(
@@ -866,6 +1284,157 @@ class _SettingsTabState extends State<SettingsTab> {
                 );
               }
             }),
+            const SizedBox(height: 32),
+            // v0.9.3 (item 21): tag blacklist — disimpan sebagai ID tag
+            // (deps.store.blockedTagIds); filter katalognya diterapkan
+            // di sisi klien oleh tahap lain.
+            sectionTitle('Tag blacklist'),
+            const Text(
+              'Karya dengan tag yang diblokir disaring dari katalog. '
+              'Ketik nama tag atau ID-nya (angka, mis. BL = 37), atau '
+              'ketuk tag dari karya favorit / katalog tersimpan di bawah.',
+              style: TextStyle(color: WebColors.dim, fontSize: 13),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    controller: _tagController,
+                    style: bodyStyle(size: 14),
+                    decoration: const InputDecoration(
+                      hintText: 'Nama tag atau ID (mis. 37)…',
+                    ),
+                    onSubmitted: (_) => _addBlockedTagFromInput(),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                pinkButton('Tambah', _addBlockedTagFromInput),
+              ],
+            ),
+            if (_knownTags.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Tag dari karya favorit / tersimpan:',
+                style: bodyStyle(size: 13, color: WebColors.dim),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final e in _knownTags.entries.toList()
+                    ..sort((a, b) => a.value.compareTo(b.value)))
+                    GestureDetector(
+                      onTap: () async {
+                        if (deps.store.isTagBlocked(e.key)) {
+                          await deps.store.removeBlockedTagId(e.key);
+                        } else {
+                          await deps.store.addBlockedTagId(e.key);
+                        }
+                        if (mounted) setState(() {});
+                      },
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: deps.store.isTagBlocked(e.key)
+                              ? WebColors.accent
+                              : WebColors.surface,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: deps.store.isTagBlocked(e.key)
+                                ? WebColors.accent
+                                : WebColors.border,
+                          ),
+                        ),
+                        child: Text(
+                          e.value,
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: deps.store.isTagBlocked(e.key)
+                                ? Colors.white
+                                : WebColors.dim,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ],
+            if (deps.store.blockedTagIds.isNotEmpty) ...[
+              const SizedBox(height: 12),
+              Text(
+                'Diblokir (${deps.store.blockedTagIds.length}):',
+                style: bodyStyle(size: 13, color: WebColors.dim),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final id in deps.store.blockedTagIds.toList()
+                    ..sort())
+                    Chip(
+                      label: Text(
+                        _knownTags[id] ?? 'ID $id',
+                        style: bodyStyle(size: 13),
+                      ),
+                      deleteIcon: const Icon(Icons.close, size: 16),
+                      onDeleted: () async {
+                        await deps.store.removeBlockedTagId(id);
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                ],
+              ),
+            ],
+            const SizedBox(height: 32),
+            // v0.9.3 (item 18 + 23): folder unduhan + cache audio.
+            sectionTitle('Unduhan & cache audio'),
+            Text(
+              'Folder unduhan:',
+              style: bodyStyle(size: 14, weight: FontWeight.w600),
+            ),
+            const SizedBox(height: 4),
+            SelectableText(
+              _downloadFolderPath ?? 'Memuat…',
+              style: bodyStyle(size: 13, color: WebColors.dim),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                pinkButton('Buka folder unduhan', _openDownloadFolder),
+              ],
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Folder milik aplikasi — terlihat dari file manager, '
+              'tapi bukan folder Download publik. File .nomedia sudah '
+              'ditulis di dalamnya supaya music player lain melewatinya.',
+              style: TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              'Cache audio: ${_audioCacheSize == null ? 'memuat…' : formatSize(_audioCacheSize!)}',
+              style: bodyStyle(size: 14),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Lagu yang sudah diputar tersimpan di cache supaya tidak '
+              'load ulang; unduhan mengambil dari cache tanpa unduh '
+              'ulang. Menghapus cache TIDAK menghapus lagu dari karya '
+              'favorit dan yang sudah di-download.',
+              style: TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            surfaceButton(
+              _clearingAudioCache ? 'Menghapus…' : 'Hapus cache audio',
+              _clearingAudioCache ? null : _clearAudioCache,
+            ),
             const SizedBox(height: 32),
             sectionTitle('Koneksi & host API'),
             const Text(
