@@ -134,7 +134,11 @@ class ModelDownloadService extends ChangeNotifier {
 
   /// True kalau model Cina gagal diunduh (opsional, v0.9.0) —
   /// ditampilkan sebagai catatan di langkah akhir, bukan error.
+  /// v0.9.5: dipakai player untuk menampilkan alasan jujur saat
+  /// subtitle Cina tidak bisa diterjemahkan (bukan diam-diam
+  /// menampilkan teks Cina sebagai "Indonesia").
   bool _chineseFailed = false;
+  bool get chineseFailed => _chineseFailed;
 
   /// Mulai unduhan di background. Kalau sudah berjalan, tidak
   /// memulai yang kedua (no-op) — tidak ada unduhan ganda.

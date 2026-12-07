@@ -16,6 +16,7 @@ import '../models/library.dart';
 import '../models/work.dart';
 import '../player/player_service.dart';
 import '../player/trim.dart';
+import '../subtitle/model_download_service.dart';
 import '../subtitle/offline_translator.dart';
 import '../subtitle/subtitle.dart';
 import 'format.dart';
@@ -254,6 +255,37 @@ class _PlayerPageState extends State<PlayerPage> {
   bool _translating = false;
   bool _translateFailed = false;
   bool _offlineModelsMissing = false;
+
+  /// v0.9.5 — unduh otomatis model Cina saat subtitle Cina butuh
+  /// terjemahan (akar bug v0.9.4: logika deteksi sudah benar, tapi
+  /// tidak ada mesin Cina di HP Fiz — model Cina belum terunduh dan
+  /// baris Cina dikembalikan apa adanya, diam-diam):
+  /// [_chineseDownloadTriggered] = guard sekali per track/mode,
+  /// direset tiap ganti track di [_maybeLoadSubtitle]; jangan spam
+  /// start tiap setState / ganti mode.
+  bool _chineseDownloadTriggered = false;
+
+  /// True selama menunggu unduhan model Cina yang dipicu otomatis —
+  /// dipakai banner progres + penjaga supaya kegagalan tidak
+  /// ditandai sebelum unduhan selesai.
+  bool _downloadingChineseModel = false;
+
+  /// Unduhan model Cina yang ditunggu player gagal (phase error /
+  /// cancelled) — tampilkan pesan jujur + tombol coba lagi.
+  bool _modelDownloadFailed = false;
+
+  /// Unduhan otomatis sudah pernah gagal di sesi player ini — jangan
+  /// auto-trigger lagi di track berikutnya; pengguna menekan
+  /// "Unduh model Cina" secara eksplisit kalau mau mencoba lagi.
+  bool _chineseDownloadFailedOnce = false;
+
+  /// Kegagalan terjemah disebabkan model Cina belum ada — banner
+  /// gagal menampilkan tombol "Unduh model Cina".
+  bool _needsChineseModel = false;
+
+  /// Unduhan selesai saat terjemahan sedang berjalan — terjemah
+  /// ulang sekali setelah run yang sedang jalan selesai.
+  bool _retranslatePending = false;
   late String _subtitleMode;
   int _speedIndex = 2; // 1.0x
   int _sleepMinutes = 0;
@@ -302,11 +334,15 @@ class _PlayerPageState extends State<PlayerPage> {
   void initState() {
     super.initState();
     _subtitleMode = deps.store.subtitleMode;
+    // v0.9.5: dengarkan unduhan model — selesai = terjemah ulang
+    // otomatis; gagal = tampilkan pesan jujur + tombol coba lagi.
+    deps.modelDownloadService.addListener(_onModelDownloadChanged);
     _maybeLoadSubtitle();
   }
 
   @override
   void dispose() {
+    deps.modelDownloadService.removeListener(_onModelDownloadChanged);
     _cueScrollController.dispose();
     _sheetController.dispose();
     _trimStartController.dispose();
@@ -314,6 +350,57 @@ class _PlayerPageState extends State<PlayerPage> {
     _saveHistoryEntry();
     deps.activeSubtitleLine.value = null;
     super.dispose();
+  }
+
+  /// v0.9.5: reaksi atas perubahan ModelDownloadService — hanya
+  /// bertindak kalau player ini yang sedang menunggu unduhan model
+  /// Cina ([_downloadingChineseModel]). Listener dipanggil juga tiap
+  /// detik oleh timer waktu-berlalu service — penjaga di atas
+  /// membuatnya murah (langsung return kalau tidak menunggu).
+  void _onModelDownloadChanged() {
+    if (!_downloadingChineseModel) return;
+    if (!mounted) return;
+    final svc = deps.modelDownloadService;
+    switch (svc.phase) {
+      case ModelDownloadPhase.done:
+        _downloadingChineseModel = false;
+        if (_translating) {
+          // Terjemahan masih jalan — tunda terjemah ulang sampai
+          // run itu selesai (dikonsumsi di akhir _translateLines).
+          _retranslatePending = true;
+          return;
+        }
+        if (_subtitleMode == 'indonesia' &&
+            _lines.isNotEmpty &&
+            _needsTranslation()) {
+          unawaited(_translateLines(_lines));
+        } else {
+          setState(() {});
+        }
+      case ModelDownloadPhase.error:
+      case ModelDownloadPhase.cancelled:
+        _downloadingChineseModel = false;
+        _modelDownloadFailed = true;
+        _chineseDownloadFailedOnce = true;
+        setState(() {});
+      case ModelDownloadPhase.idle:
+      case ModelDownloadPhase.checking:
+      case ModelDownloadPhase.downloading:
+        break;
+    }
+  }
+
+  /// v0.9.5: coba lagi unduh model Cina dari banner gagal — reset
+  /// guard supaya unduhan otomatis bisa jalan lagi.
+  void _retryChineseModelDownload() {
+    setState(() {
+      _chineseDownloadTriggered = false;
+      _chineseDownloadFailedOnce = false;
+      _modelDownloadFailed = false;
+      _translateFailed = false;
+      _needsChineseModel = false;
+    });
+    if (_lines.isNotEmpty) unawaited(_translateLines(_lines));
   }
 
   void _saveHistoryEntry() {
@@ -383,6 +470,14 @@ class _PlayerPageState extends State<PlayerPage> {
       _translated = [];
       _translateFailed = false;
       _offlineModelsMissing = false;
+      // v0.9.5: guard unduh-model-Cina direset per track — track baru
+      // boleh memicu unduhan lagi. [_chineseDownloadFailedOnce]
+      // TIDAK direset (level sesi player): unduhan yang sudah
+      // terbukti gagal tidak diulang otomatis tiap ganti track.
+      _chineseDownloadTriggered = false;
+      _downloadingChineseModel = false;
+      _modelDownloadFailed = false;
+      _needsChineseModel = false;
     });
     try {
       final roots = await deps.api.getTracks(current.work.id);
@@ -455,9 +550,40 @@ class _PlayerPageState extends State<PlayerPage> {
       }
       return;
     }
+    // v0.9.5: subtitle Cina butuh model Cina. Kalau model Cina belum
+    // ada, unduh OTOMATIS di background — jangan diam-diam
+    // menampilkan teks Cina sebagai "Indonesia" (bug v0.9.4: logika
+    // deteksi sudah benar, tapi tidak ada mesin Cina di HP yang bisa
+    // menerjemahkan; baris Cina dikembalikan apa adanya tanpa error
+    // dan tanpa peringatan). Service yang sama dipakai Pengaturan —
+    // unduhannya sudah termasuk model Cina (langkah 3/5) dan tidak
+    // memakai timeout (model ~30 MB, VPN Fiz lambat).
+    var chineseModelMissing = false;
+    if (useOffline) {
+      final needsChinese = lines.any(
+        (l) => OfflineTranslator.isChineseDominant(l.text),
+      );
+      if (needsChinese &&
+          !await deps.offlineTranslator.checkChineseModels()) {
+        chineseModelMissing = true;
+        if (deps.modelDownloadService.isRunning) {
+          // Sudah berjalan (dari Pengaturan / track sebelumnya) —
+          // tunggu saja hasilnya, jangan mulai yang kedua.
+          _chineseDownloadTriggered = true;
+          _downloadingChineseModel = true;
+        } else if (!_chineseDownloadTriggered &&
+            !_chineseDownloadFailedOnce) {
+          _chineseDownloadTriggered = true;
+          _downloadingChineseModel = true;
+          _modelDownloadFailed = false;
+          unawaited(deps.modelDownloadService.startDownload());
+        }
+      }
+    }
     setState(() {
       _translating = true;
       _translateFailed = false;
+      _needsChineseModel = false;
     });
     final cache = deps.store.translationCache;
     var changed = false;
@@ -534,11 +660,46 @@ class _PlayerPageState extends State<PlayerPage> {
       if (mounted) setState(() {});
     }
     if (changed) await deps.store.saveTranslationCache(cache);
+    // v0.9.5: keadaan gagal yang jujur — kalau TIDAK ADA satu pun
+    // baris yang benar-benar terjemahan (semua kembali apa adanya)
+    // dan tidak ada unduhan model yang sedang berjalan / ditunda,
+    // jangan tampilkan teks asli sebagai "Indonesia" tanpa penanda.
+    // Berlaku untuk jalur offline saja (jalur Gemini tidak diubah).
+    var anyReal = false;
+    for (var i = 0; i < lines.length; i++) {
+      if (i < _translated.length &&
+          OfflineTranslator.isRealTranslation(
+            lines[i].text,
+            _translated[i],
+          )) {
+        anyReal = true;
+        break;
+      }
+    }
+    final downloadPending = _downloadingChineseModel ||
+        deps.modelDownloadService.isRunning;
+    final deferred = _retranslatePending;
+    final allUntranslated =
+        useOffline && lines.isNotEmpty && !anyReal;
     if (mounted) {
       setState(() {
         _translating = false;
-        _translateFailed = failed;
+        _translateFailed = failed ||
+            (allUntranslated && !downloadPending && !deferred);
+        _needsChineseModel = allUntranslated &&
+            !downloadPending &&
+            !deferred &&
+            chineseModelMissing;
       });
+    }
+    if (_retranslatePending) {
+      _retranslatePending = false;
+      if (mounted &&
+          _subtitleMode == 'indonesia' &&
+          _lines.isNotEmpty &&
+          _needsTranslation()) {
+        unawaited(_translateLines(_lines));
+      }
     }
   }
 
@@ -1775,12 +1936,107 @@ class _PlayerPageState extends State<PlayerPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (_translateFailed)
-          const Padding(
-            padding: EdgeInsets.only(bottom: 8),
-            child: Text(
-              'Terjemahan gagal dibuat; subtitle asli tetap ditampilkan.',
-              style: TextStyle(color: WebColors.accentDim, fontSize: 12),
+        // v0.9.5: status jujur saat model Cina sedang diunduh
+        // otomatis — progres + waktu berlalu langsung dari service
+        // (ListenableBuilder supaya langkahnya hidup), bukan subtitle
+        // Cina yang disamarkan sebagai Indonesia.
+        if (_downloadingChineseModel)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: ListenableBuilder(
+              listenable: deps.modelDownloadService,
+              builder: (context, _) {
+                final svc = deps.modelDownloadService;
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const SizedBox(
+                      width: 14,
+                      height: 14,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          const Text(
+                            'Mengunduh model Cina…',
+                            style: TextStyle(
+                              color: WebColors.accentDim,
+                              fontSize: 12,
+                            ),
+                          ),
+                          Text(
+                            '${svc.step} '
+                            '(${formatDuration(svc.elapsed)})',
+                            style: const TextStyle(
+                              color: WebColors.dim,
+                              fontSize: 12,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        // v0.9.5: unduhan model Cina gagal — alasan dari service +
+        // aksi coba lagi (bukan diam-diam menampilkan teks asli).
+        if (_modelDownloadFailed && !_downloadingChineseModel)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Unduhan model Cina gagal: '
+                  '${deps.modelDownloadService.lastError ?? deps.modelDownloadService.step}',
+                  style: const TextStyle(
+                    color: WebColors.accentDim,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                TextButton(
+                  onPressed: _retryChineseModelDownload,
+                  child: const Text('Coba unduh lagi'),
+                ),
+              ],
+            ),
+          ),
+        if (_translateFailed && !_downloadingChineseModel)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Terjemahan gagal dibuat; subtitle asli tetap ditampilkan.',
+                  style: TextStyle(color: WebColors.accentDim, fontSize: 12),
+                ),
+                // v0.9.5: kegagalan karena model Cina belum ada —
+                // tampilkan alasannya + tombol unduh model Cina.
+                if (_needsChineseModel) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    deps.modelDownloadService.chineseFailed
+                        ? deps.modelDownloadService.step
+                        : 'Model Cina belum tersedia di HP ini.',
+                    style: const TextStyle(
+                      color: WebColors.accentDim,
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  TextButton(
+                    onPressed: _retryChineseModelDownload,
+                    child: const Text('Unduh model Cina'),
+                  ),
+                ],
+              ],
             ),
           ),
         if (_offlineModelsMissing)
