@@ -2,7 +2,6 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
-import 'package:just_audio_background/just_audio_background.dart';
 
 import '../models/work.dart';
 
@@ -16,7 +15,7 @@ class QueueItem {
   String get workTitle => work.title;
 }
 
-/// Layanan pemutar: just_audio + background.
+/// Layanan pemutar: just_audio POLOS (tanpa background, v0.9.2).
 ///
 /// v0.7.0 — perbaikan pemutaran total (Fiz: track terpilih tapi tidak
 /// pernah bunyi, 0:00/0:00, tombol play mati, bahkan pakai VPN):
@@ -140,25 +139,45 @@ class QueueItem {
 ///    Fallback unduh-dulu TIDAK diberi timeout — di jaringan lambat
 ///    itu satu-satunya jalur yang terbukti jalan (file unduhan bisa
 ///    diputar), memotongnya justru merusak.
+///
+/// v0.9.2 — LEPAS just_audio_background (Fiz, v0.9.1 di HP: error
+/// PERSIS SAMA untuk ketiga kalinya — v0.8.4, v0.9.0, v0.9.1;
+/// "memuat audio" lama lalu "single player instance"):
+///
+/// Throw itu HANYA ada di plugin just_audio_background sendiri
+/// (`_JustAudioBackgroundPlugin.init()`, baris 130-136): throw
+/// kalau `_playerId != null`. Tiga perbaikan struktural di kode
+/// kita (player malas, serialisasi, hapus _recreatePlayer, satu
+/// player seumur hidup) tidak mempan — jadi sumber error dicopot
+/// total: dependensi `just_audio_background` dihapus dari pubspec,
+/// `JustAudioBackground.init()` di main() dihapus, `MediaItem`
+/// (tag source) dihapus, dan `PlayerService` tidak lagi menunggu
+/// future init background apa pun — `AudioPlayer` polos dibuat
+/// langsung saat first play.
+///
+/// Tradeoff (sudah disetujui Fiz): TIDAK ADA lagi putar di
+/// background / kontrol dari notifikasi — audio berhenti kalau
+/// aplikasi diminimize. Background play akan dikembalikan
+/// belakangan lewat `audio_service` langsung kalau streaming
+/// terbukti jalan di v0.9.2.
+///
+/// Yang DIPERTAHANKAN dari v0.9.1 (bukan gejala background):
+/// SATU AudioPlayer seumur hidup aplikasi (lazy, guard
+/// `_playerCreation` tidak pernah di-reset saat pembuatan
+/// berjalan), serialisasi `_playCurrent` dengan generation token,
+/// pemulihan `stop()` + `setAudioSource` ulang pada instance yang
+/// sama kalau error "single player instance" muncul (kini hanya
+/// jaring pengaman — sumber errornya sudah tidak ada), dan timeout
+/// kandidat stream 30 dtk.
 class PlayerService extends ChangeNotifier {
   PlayerService({
-    this.backgroundInitFuture,
     AudioPlayer Function()? playerFactory,
-    this.initWaitTimeout = const Duration(seconds: 10),
   }) : _playerFactory = playerFactory ?? AudioPlayer.new;
-
-  /// Future `JustAudioBackground.init()` yang dimulai main() (tidak
-  /// di-await di main supaya startup tetap cepat). Ditunggu di first
-  /// play, max [initWaitTimeout], SEBELUM AudioPlayer dibuat.
-  final Future<void>? backgroundInitFuture;
 
   /// Factory player (default `AudioPlayer.new`; di-override di test
   /// dengan player palsu supaya serialisasi/pemulihan bisa diuji
   /// tanpa platform asli).
   final AudioPlayer Function() _playerFactory;
-
-  /// Batas tunggu init background di first play (default 10 detik).
-  final Duration initWaitTimeout;
 
   /// Player tunggal (null = belum dibuat; malas, v0.9.0).
   AudioPlayer? _player;
@@ -176,10 +195,9 @@ class PlayerService extends ChangeNotifier {
   /// True kalau player sudah dibuat.
   bool get hasPlayer => _player != null;
 
-  /// Buat (atau kembalikan) player tunggal. Menunggu init background
-  /// selesai dulu (max [initWaitTimeout]); kalau init menggantung,
-  /// player tetap dibuat di platform yang sedang aktif — bunyi tetap
-  /// jalan, hanya notifikasi background yang mungkin tidak muncul.
+  /// Buat (atau kembalikan) player tunggal. v0.9.2: tidak ada lagi
+  /// init background yang ditunggu — `just_audio` polos, player
+  /// dibuat langsung saat first play.
   Future<AudioPlayer> ensurePlayer() async {
     final existing = _player;
     if (existing != null) return existing;
@@ -198,14 +216,6 @@ class PlayerService extends ChangeNotifier {
   }
 
   Future<AudioPlayer> _createPlayer() async {
-    final initFuture = backgroundInitFuture;
-    if (initFuture != null) {
-      try {
-        await initFuture.timeout(initWaitTimeout);
-      } catch (_) {
-        // Init gagal/timeout: lanjut dengan platform yang aktif.
-      }
-    }
     final created = _playerFactory();
     _player = created;
     _positionSub = created.positionStream.listen(_onPosition);
@@ -355,15 +365,6 @@ class PlayerService extends ChangeNotifier {
     _lastEnsureLoggedIn = ensureLoggedIn;
   }
 
-  MediaItem _mediaTag(QueueItem item) => MediaItem(
-        id: '${item.work.id}/${item.track.hash}',
-        title: item.track.title,
-        album: item.work.title,
-        artist: item.work.vas.isNotEmpty
-            ? item.work.vas.map((v) => v.name).join(', ')
-            : (item.work.circle?.name ?? ''),
-      );
-
   Future<void> _setSourceUri(
     String url,
     QueueItem item,
@@ -378,7 +379,7 @@ class PlayerService extends ChangeNotifier {
     } catch (_) {}
     final uri = Uri.parse(url);
     await player
-        .setAudioSource(AudioSource.uri(uri, tag: _mediaTag(item)))
+        .setAudioSource(AudioSource.uri(uri))
         .timeout(const Duration(seconds: 30));
   }
 
@@ -391,7 +392,7 @@ class PlayerService extends ChangeNotifier {
       await player.stop();
     } catch (_) {}
     await player
-        .setAudioSource(AudioSource.file(path, tag: _mediaTag(item)))
+        .setAudioSource(AudioSource.file(path))
         .timeout(const Duration(seconds: 30));
   }
 
@@ -411,8 +412,10 @@ class PlayerService extends ChangeNotifier {
 
   bool _isStale(int gen) => gen != _playGeneration;
 
-  /// True kalau [e] adalah error "single player instance" dari
-  /// just_audio_background — pemicu pemulihan di `_runPlayCurrent`.
+  /// True kalau [e] adalah error "single player instance" — dulu
+  /// dilempar plugin just_audio_background (dihapus v0.9.2, jadi
+  /// error ini seharusnya tidak muncul lagi). Dipertahankan sebagai
+  /// jaring pengaman: pemicu pemulihan di `_runPlayCurrent`.
   static bool isSinglePlayerInstanceError(Object? e) =>
       e.toString().toLowerCase().contains('single player instance');
 
@@ -446,8 +449,9 @@ class PlayerService extends ChangeNotifier {
     notifyListeners();
     Object? lastError;
 
-    // Player malas (v0.9.0): dibuat di sini, setelah init background
-    // selesai — bukan di constructor.
+    // Player malas (v0.9.0): dibuat di sini, langsung — bukan di
+    // constructor. v0.9.2: tidak ada lagi init background yang
+    // ditunggu.
     AudioPlayer player;
     try {
       player = await ensurePlayer();
@@ -536,17 +540,13 @@ class PlayerService extends ChangeNotifier {
       }
     }
 
-    // 5a. Pemulihan "single player instance" (v0.9.1): TIDAK ADA
-    // lagi dispose/recreate player. `player.stop()` menonaktifkan
-    // player — just_audio memanggil `disposePlayer` dengan id
-    // player INI, yang membersihkan `_playerId` di plugin
-    // background kalau id itu memang milik player ini — lalu
-    // percobaan diulang pada instance YANG SAMA, sehingga
-    // `setAudioSource` berikutnya mengaktivasi ulang dengan init
-    // baru. Dibatasi sekali per pemanggilan _playCurrent. Kalau
-    // `_playerId` ternyata milik player lain yang sudah yatim
-    // (tidak mungkin terjadi lagi dengan satu player seumur hidup),
-    // init tetap gagal dan jatuh ke error jujur di bawah.
+    // 5a. Pemulihan "single player instance" (v0.9.1, dipertahankan
+    // v0.9.2 sebagai jaring pengaman — sumber errornya, plugin
+    // just_audio_background, sudah dihapus, jadi jalur ini
+    // seharusnya tidak terpicu lagi): TIDAK ADA dispose/recreate
+    // player. `player.stop()` lalu percobaan diulang pada instance
+    // YANG SAMA. Dibatasi sekali per pemanggilan _playCurrent;
+    // kalau tetap gagal, jatuh ke error jujur di bawah.
     if (allowRecovery && isSinglePlayerInstanceError(lastError)) {
       try {
         await player.stop();

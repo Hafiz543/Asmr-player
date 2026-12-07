@@ -336,9 +336,13 @@ bukan file `.ttf` di repo (file biner tidak bisa di-push lewat API).
 - **Detail karya**: cover besar, metadata (circle, VA, tag, rilis, rating,
   jumlah unduh), pohon track per folder, ketuk track untuk memutar,
   favorit, unduh per track / semua track.
-- **Player**: `just_audio` + background playback, mini player bawah
-  (ketuk untuk buka full player), full player cover besar, slider,
-  prev/next, antrean, kecepatan 0.5x–2x, sleep timer 15/30/60 menit.
+- **Player**: `just_audio` polos (v0.9.2 — `just_audio_background`
+  dilepas karena melempar "single player instance" di HP Fiz di
+  v0.8.4/v0.9.0/v0.9.1; putar di background/notifikasi nonaktif
+  sementara, audio berhenti kalau aplikasi diminimize), mini player
+  bawah (ketuk untuk buka full player), full player cover besar,
+  slider, prev/next, antrean, kecepatan 0.5x–2x, sleep timer
+  15/30/60 menit.
 - **Subtitle**: tampil live sinkron dengan audio, ketuk baris untuk loncat,
   parser `.lrc` / `.srt` / `.vtt` / `.ass` (hanya teks + timestamp),
   ukuran font dan geser waktu bisa diatur.
@@ -564,7 +568,7 @@ gagal di Gradle daemon (loopback), jadi build utama lewat GitHub Actions.
 
 ```
 lib/
-  main.dart                 # init background audio + login guest
+  main.dart                 # login guest + PlayerService (tanpa init background, v0.9.2)
   app_deps.dart             # dependensi tunggal (api/store/player/...)
   api/asmr_api.dart         # client asmr.one (guest JWT, fallback host)
   models/work.dart          # Work, WorksPage, TrackNode

@@ -20,6 +20,15 @@ import 'package:just_audio/just_audio.dart';
 /// - Perbaikan: SATU player seumur hidup aplikasi, `_recreatePlayer`
 ///   dihapus, pemulihan = `stop()` + `setAudioSource` ulang pada
 ///   instance YANG SAMA, timeout kandidat stream 45 -> 30 dtk.
+///
+/// v0.9.2: `just_audio_background` DILEPAS TOTAL (plugin itu sumber
+/// errornya — lihat doc PlayerService). Tes-tes di file ini tetap
+/// berlaku dan tetap diuji dengan `just_audio` polos: jaminan satu
+/// player, pemulihan stop() pada instance sama, dan serialisasi
+/// tidak bergantung pada plugin background apa pun. String error
+/// "single player instance" di player palsu kini hanya simulasi
+/// error platform sementara (jaring pengaman), bukan error yang
+/// masih bisa dilempar plugin.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -39,7 +48,6 @@ void main() {
       var created = 0;
       _FakeAudioPlayer? createdPlayer;
       final svc = PlayerService(
-        backgroundInitFuture: Future.value(),
         playerFactory: () {
           created++;
           // Hanya percobaan setAudioSource pertama yang melempar
@@ -78,7 +86,6 @@ void main() {
       var created = 0;
       late _FakeAudioPlayer fake;
       final svc = PlayerService(
-        backgroundInitFuture: Future.value(),
         playerFactory: () {
           created++;
           fake = _FakeAudioPlayer()..throwSingleInstanceOnce = true;
@@ -106,7 +113,6 @@ void main() {
       var created = 0;
       late _FakeAudioPlayer fake;
       final svc = PlayerService(
-        backgroundInitFuture: Future.value(),
         playerFactory: () {
           created++;
           fake = _FakeAudioPlayer()..throwSingleInstanceAlways = true;
@@ -128,7 +134,6 @@ void main() {
         () async {
       var created = 0;
       final svc = PlayerService(
-        backgroundInitFuture: Future.value(),
         playerFactory: () {
           created++;
           return _FakeAudioPlayer();
@@ -152,7 +157,6 @@ void main() {
         'tetap satu player', () async {
       var created = 0;
       final svc = PlayerService(
-        backgroundInitFuture: Future.value(),
         playerFactory: () {
           created++;
           return _FakeAudioPlayer()..throwSingleInstanceOnce = true;

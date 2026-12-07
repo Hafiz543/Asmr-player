@@ -36,7 +36,6 @@ void main() {
     test('player belum dibuat sebelum first play', () async {
       var created = 0;
       final svc = PlayerService(
-        backgroundInitFuture: Future.value(),
         playerFactory: () {
           created++;
           return _FakeAudioPlayer();
@@ -52,31 +51,10 @@ void main() {
       expect(created, 1);
     });
 
-    test('init background gagal -> player tetap dibuat', () async {
-      final svc = PlayerService(
-        backgroundInitFuture:
-            Future<void>.error(Exception('init gagal')),
-        playerFactory: _FakeAudioPlayer.new,
-      );
-      final p = await svc.ensurePlayer();
-      expect(p, isA<AudioPlayer>());
-      expect(svc.hasPlayer, isTrue);
-    });
-
-    test('init background menggantung -> timeout lalu player dibuat',
-        () async {
-      final svc = PlayerService(
-        backgroundInitFuture: Completer<void>().future,
-        initWaitTimeout: const Duration(milliseconds: 50),
-        playerFactory: _FakeAudioPlayer.new,
-      );
-      final sw = Stopwatch()..start();
-      await svc.ensurePlayer();
-      sw.stop();
-      expect(svc.hasPlayer, isTrue);
-      // Tidak menunggu init selamanya (jauh di bawah 10 detik).
-      expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
-    });
+    // v0.9.2: dua tes init background dihapus — `just_audio_background`
+    // dilepas total, PlayerService tidak lagi menerima future init
+    // apa pun. Player dibuat langsung saat first play (lihat
+    // test/v092_fixes_test.dart).
   });
 
   group('Serialisasi _playCurrent (generasi, v0.9.0)', () {
@@ -84,7 +62,6 @@ void main() {
         'yang di-play', () async {
       final fake = _FakeAudioPlayer()..setSourceDelayMs = 100;
       final svc = PlayerService(
-        backgroundInitFuture: Future.value(),
         playerFactory: () => fake,
       );
       final items = [item('a', 'Track A'), item('b', 'Track B')];
@@ -119,7 +96,6 @@ void main() {
     test('Coba lagi (retry) membatalkan percobaan lama', () async {
       final fake = _FakeAudioPlayer()..setSourceDelayMs = 100;
       final svc = PlayerService(
-        backgroundInitFuture: Future.value(),
         playerFactory: () => fake,
       );
       final items = [item('a', 'Track A')];
@@ -168,7 +144,6 @@ void main() {
       final fakes = <_FakeAudioPlayer>[];
       var created = 0;
       final svc = PlayerService(
-        backgroundInitFuture: Future.value(),
         playerFactory: () {
           created++;
           // Hanya percobaan setAudioSource PERTAMA yang melempar;
@@ -200,7 +175,6 @@ void main() {
         'tetap satu player (v0.9.1)', () async {
       var created = 0;
       final svc = PlayerService(
-        backgroundInitFuture: Future.value(),
         playerFactory: () {
           created++;
           return _FakeAudioPlayer()..throwSingleInstanceAlways = true;
