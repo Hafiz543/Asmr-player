@@ -52,7 +52,7 @@ import io.flutter.plugin.common.MethodChannel
 /// - `deleteModel` {language} -> bool
 /// - `translate` {text} -> String (model harus sudah terunduh)
 /// - `close` -> null (menutup Translator)
-class SuaraAsmrTranslatorPlugin : FlutterPlugin {
+class SuaraAsmrTranslatorPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private var channel: MethodChannel? = null
     private var translator: Translator? = null
 
@@ -63,7 +63,7 @@ class SuaraAsmrTranslatorPlugin : FlutterPlugin {
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         // Sengaja TIDAK menyentuh ML Kit di sini (lihat dok di atas).
         channel = MethodChannel(binding.binaryMessenger, CHANNEL_NAME)
-        channel?.setMethodCallHandler { call, result -> handle(call, result) }
+        channel?.setMethodCallHandler(this)
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -74,6 +74,14 @@ class SuaraAsmrTranslatorPlugin : FlutterPlugin {
         } catch (_) {
         }
         translator = null
+    }
+
+    // v0.8.3: implementasi eksplisit MethodCallHandler. Sebelumnya
+    // handler dipasang sebagai lambda SAM; kompilasi release
+    // (compileReleaseKotlin, run #12) menolaknya dengan "class ...
+    // does not implement abstract member onMethodCall".
+    override fun onMethodCall(call: MethodCall, result: MethodChannel.Result) {
+        handle(call, result)
     }
 
     private fun modelFor(language: String): TranslateRemoteModel {

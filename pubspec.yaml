@@ -2,7 +2,7 @@ name: asmr_player
 description: "Pemutar ASMR online pribadi dengan subtitle terjemahan Indonesia."
 # Proyek pribadi, jangan dipublikasikan ke pub.dev / Play Store.
 publish_to: 'none'
-version: 0.8.2+10
+version: 0.8.3+11
 
 environment:
   sdk: ^3.13.7
