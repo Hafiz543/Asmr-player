@@ -40,29 +40,31 @@ import 'ui/theme.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // Audio background v0.7.0 — PERBAIKAN AKAR MASALAH PEMUTARAN:
+  // Audio background v0.9.0 — PLAYER MALAS (perbaikan akar masalah
+  // pemutaran "single player instance" di HP Fiz, v0.8.4):
   // `JustAudioBackground.init()` MENUKAR `JustAudioPlatform.instance`
-  // ke plugin background. Player (`AudioPlayer`) yang dibuat SEBELUM
-  // penukaran itu selesai terikat ke platform yang salah — itulah
-  // kenapa track terpilih tapi tidak pernah bunyi (0:00/0:00, tombol
-  // play mati) di v0.3–v0.5, padahal URL stream-nya sehat. Dokumen
-  // just_audio_background mewajibkan init SELESAI dulu baru membuat
-  // player. Di v0.1/v0.2 init di-await tanpa batas dan splash nyangkut
-  // kalau init menggantung — di sini di-await dengan TIMEOUT KERAS
-  // 5 detik: kalau init selesai, player dibuat di platform background
-  // (benar); kalau timeout/gagal, aplikasi tetap jalan dan player
-  // dibuat biasa (bunyi tetap jalan, hanya notifikasi background
-  // yang mungkin tidak muncul). Tidak ada lagi jalan buntu.
-  try {
-    await JustAudioBackground.init(
-      androidNotificationChannelId: 'com.fiz.asmrplayer.channel.audio',
-      androidNotificationChannelName: 'Pemutar ASMR',
-      androidNotificationOngoing: true,
-    ).timeout(const Duration(seconds: 5));
-  } catch (_) {
-    // Init audio gagal/timeout: pemutaran tetap dicoba dengan player
-    // biasa (tanpa background). Bukan alasan untuk nyangkut di splash.
-  }
+  // ke plugin background, dan player (`AudioPlayer`) HARUS dibuat
+  // SETELAH penukaran itu selesai. v0.7.0 menunggu init max 5 detik
+  // di sini lalu membuat player — kalau init belum selesai saat
+  // timeout habis, player dibuat sementara init masih berjalan dan
+  // platform bisa tertukar DI BAWAH player yang hidup; aktivasi
+  // berikutnya melempar "single player instance" (aktivasi pertama
+  // berhasil — makanya file unduhan bisa diputar, streaming tidak).
+  // Di sini init DIMULAI segera tapi TIDAK di-await (startup tetap
+  // cepat, offline-first) dan future-nya diserahkan ke PlayerService:
+  // player dibuat MALAS saat first play, SETELAH future init selesai
+  // (max 10 detik di sana). Kalau init gagal/timeout, player tetap
+  // dibuat di platform yang sedang aktif — bunyi tetap jalan, hanya
+  // notifikasi background yang mungkin tidak muncul.
+  final backgroundInitFuture = JustAudioBackground.init(
+    androidNotificationChannelId: 'com.fiz.asmrplayer.channel.audio',
+    androidNotificationChannelName: 'Pemutar ASMR',
+    androidNotificationOngoing: true,
+  );
+  // Tangani error init supaya tidak jadi unhandled async error kalau
+  // pengguna tidak pernah memutar (PlayerService juga menangkapnya
+  // saat menunggu future ini).
+  unawaited(backgroundInitFuture.catchError((_) {}));
   // Font Sora: fire-and-forget + timeout keras 2 detik (juga di dalam
   // loadSoraFonts). Kalau gagal/lambat, aplikasi jalan dengan font
   // sistem dan font Sora dipakai begitu selesai dimuat.
@@ -117,7 +119,9 @@ Future<void> main() async {
   if (store.accountToken.isNotEmpty) {
     api.setToken(store.accountToken);
   }
-  final player = PlayerService();
+  final player = PlayerService(
+    backgroundInitFuture: backgroundInitFuture,
+  );
   // v0.8.0: penerjemah offline ML Kit (plugin native sendiri) +
   // cadangan Bergamot (model manual) + service unduhan background.
   // Folder model Bergamot di penyimpanan aplikasi. getApplication-

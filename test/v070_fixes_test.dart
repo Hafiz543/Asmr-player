@@ -280,6 +280,10 @@ class _FlakyEngine implements OfflineTranslateEngine {
   Future<String> translateText(String text) async => text;
 
   @override
+  Future<String> translateTextFrom(String text, String sourceBcp) async =>
+      translateText(text);
+
+  @override
   Future<void> close() async {}
 }
 
@@ -295,6 +299,10 @@ class _TimeoutEngine implements OfflineTranslateEngine {
 
   @override
   Future<String> translateText(String text) async => text;
+
+  @override
+  Future<String> translateTextFrom(String text, String sourceBcp) async =>
+      translateText(text);
 
   @override
   Future<void> close() async {}

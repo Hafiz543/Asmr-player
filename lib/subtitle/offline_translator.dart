@@ -20,11 +20,20 @@ bool useOfflineTranslator({
     (mode == TranslationMode.auto && !hasGeminiKey);
 
 /// Lapisan tipis di atas ML Kit supaya bisa diganti mock di test.
-/// BCP code: Jepang 'ja', Indonesia 'id'.
+/// BCP code: Jepang 'ja', Cina 'zh', Indonesia 'id'.
 abstract class OfflineTranslateEngine {
   Future<bool> isModelDownloaded(String bcpCode);
   Future<bool> downloadModel(String bcpCode, {bool isWifiRequired});
   Future<String> translateText(String text);
+
+  /// Terjemahkan [text] dari bahasa sumber [sourceBcp] ('ja' atau
+  /// 'zh'). Implementasi default memakai [translateText] (Jepang)
+  /// supaya engine lama / mock di test tidak rusak — engine asli
+  /// (ML Kit native) meng-override ini dan meneruskan bahasa
+  /// sumbernya ke plugin.
+  Future<String> translateTextFrom(String text, String sourceBcp) =>
+      translateText(text);
+
   Future<void> close();
 }
 
@@ -65,6 +74,12 @@ class OfflineTranslator {
   final BergamotTranslator? bergamotFallback;
 
   static const String sourceBcp = 'ja';
+
+  /// Bahasa sumber kedua (v0.9.0): Cina — judul track kebanyakan
+  /// berbahasa Cina (mis. 视频1 相爱.mp3), bukan Jepang. Jalur utama
+  /// tetap Jepang; Cina hanya dipakai sebagai fallback per judul
+  /// kalau jalur Jepang mengembalikan judul tidak berubah.
+  static const String chineseBcp = 'zh';
   static const String targetBcp = 'id';
 
   bool _ready = false;
@@ -132,15 +147,37 @@ class OfflineTranslator {
     }
   }
 
+  /// Apakah model Cina + Indonesia sudah terunduh (untuk fallback
+  /// judul Cina, v0.9.0). Dipisah dari [checkModels] supaya pengguna
+  /// yang hanya punya model Jepang + Indonesia tetap bisa memakai
+  /// terjemahan subtitle Jepang — Cina bersifat tambahan, bukan
+  /// penghalang.
+  Future<bool> checkChineseModels() async {
+    try {
+      final zh = await isModelDownloadedSafe(chineseBcp);
+      final id = await isModelDownloadedSafe(targetBcp);
+      return zh && id;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Apakah SEMUA model (Jepang + Cina + Indonesia) sudah terunduh.
+  Future<bool> checkAllModels() async {
+    final primary = await checkModels();
+    final chinese = await checkChineseModels();
+    return primary && chinese;
+  }
+
   bool get modelsReady => _ready;
 
   /// Batas waktu PER MODEL (v0.7.0). Tanpa timeout, unduhan model
   /// menggantung selamanya dan tampak "tidak bisa diunduh".
   static const modelDownloadTimeout = Duration(minutes: 5);
 
-  /// Unduh model Jepang lalu Indonesia. [onStatus] dipanggil dengan
-  /// pesan progres ("Mengunduh model Jepang…"). Mengembalikan true
-  /// kalau kedua model siap dipakai. Gagal (mis. tanpa internet)
+  /// Unduh model Jepang lalu Cina lalu Indonesia. [onStatus] dipanggil
+  /// dengan pesan progres ("Mengunduh model Jepang…"). Mengembalikan
+  /// true kalau kedua model siap dipakai. Gagal (mis. tanpa internet)
   /// mengembalikan false, bukan throw.
   Future<bool> downloadModels({void Function(String)? onStatus}) async {
     final result = await downloadModelsDetailed(onStatus: onStatus);
@@ -182,8 +219,12 @@ class OfflineTranslator {
     void Function(String)? onStatus,
     int retries = 1,
   }) async {
-    for (final bcp in const [sourceBcp, targetBcp]) {
-      final name = bcp == sourceBcp ? 'Jepang' : 'Indonesia';
+    for (final bcp in const [sourceBcp, chineseBcp, targetBcp]) {
+      final name = switch (bcp) {
+        sourceBcp => 'Jepang',
+        chineseBcp => 'Cina',
+        _ => 'Indonesia',
+      };
       // 1. Model sudah ada? Lewati — jangan unduh ulang.
       // v0.8.0: pakai cek ber-timeout supaya alur tidak membeku
       // di sini kalau Play Services tidak menjawab.
@@ -262,7 +303,7 @@ class OfflineTranslator {
     }
     if (s.contains('space') || s.contains('storage') || s.contains('disk')) {
       return 'Model $modelName: penyimpanan HP penuh. Kosongkan ruang '
-          '(model butuh ~60 MB untuk Jepang + Indonesia).\n($detail)';
+          '(model butuh ~90 MB untuk Jepang + Cina + Indonesia).\n($detail)';
     }
     return 'Model $modelName gagal diunduh. Coba lagi; kalau tetap '
         'gagal, periksa Google Play Services dan koneksi.\n($detail)';
@@ -279,29 +320,89 @@ class OfflineTranslator {
   /// belum siap; daftar kosong mengembalikan daftar kosong.
   /// v0.8.0: kalau model ML Kit belum siap tapi model manual Bergamot
   /// sudah diimport, pakai Bergamot sebagai cadangan.
-  Future<List<String>?> translateBatch(List<String> lines) async {
+  ///
+  /// v0.9.0 — fallback Cina ([tryChineseFallback], default mati):
+  /// judul track kebanyakan berbahasa CINA, sedangkan jalur utama
+  /// hanya Jepang→Indonesia. Kalau [tryChineseFallback] true, baris
+  /// yang dikembalikan jalur Jepang APA ADANYA (tidak berubah)
+  /// dicoba lagi lewat jalur Cina→Indonesia (ML Kit model Cina
+  /// kalau siap, kalau tidak Bergamot zh-en→en-id); dipakai hasil
+  /// Cina kalau berubah. Dipakai untuk judul track
+  /// (AppDeps.translateTrackTitles), BUKAN untuk subtitle — baris
+  /// subtitle yang tidak berubah (seruan, nama) tidak boleh
+  /// diterjemahkan ulang sebagai bahasa Cina.
+  Future<List<String>?> translateBatch(
+    List<String> lines, {
+    bool tryChineseFallback = false,
+  }) async {
     if (lines.isEmpty) return const [];
+    List<String>? primary;
     if (!await checkModels()) {
       final fallback = bergamotFallback;
       if (fallback != null) {
-        final out = await fallback.translateBatch(lines);
-        if (out != null) return out;
+        primary = await fallback.translateBatch(lines);
+        if (primary == null) return null;
+      } else {
+        return null;
       }
-      return null;
+    } else {
+      primary = <String>[];
+      for (final line in lines) {
+        if (line.trim().isEmpty) {
+          primary.add(line);
+          continue;
+        }
+        try {
+          primary.add(await _engine.translateText(line));
+        } catch (_) {
+          primary.add(line);
+        }
+      }
     }
-    final out = <String>[];
-    for (final line in lines) {
-      if (line.trim().isEmpty) {
-        out.add(line);
-        continue;
+    if (!tryChineseFallback) return primary;
+    // Fallback Cina: hanya baris yang tidak berubah oleh jalur Jepang.
+    final unchangedIdx = <int>[];
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].trim().isNotEmpty &&
+          primary[i].trim() == lines[i].trim()) {
+        unchangedIdx.add(i);
       }
-      try {
-        out.add(await _engine.translateText(line));
-      } catch (_) {
-        out.add(line);
+    }
+    if (unchangedIdx.isEmpty) return primary;
+    final zhLines = unchangedIdx.map((i) => lines[i]).toList();
+    final zhOut = await _translateChinese(zhLines);
+    if (zhOut == null) return primary;
+    final out = List<String>.from(primary);
+    for (var k = 0; k < unchangedIdx.length && k < zhOut.length; k++) {
+      final t = zhOut[k].trim();
+      if (t.isNotEmpty && t != lines[unchangedIdx[k]].trim()) {
+        out[unchangedIdx[k]] = zhOut[k];
       }
     }
     return out;
+  }
+
+  /// Terjemahkan [lines] dari Cina ke Indonesia: ML Kit model Cina
+  /// dulu (kalau siap), kalau tidak Bergamot zh-en→en-id (model
+  /// manual). Mengembalikan null kalau tidak ada jalur Cina yang
+  /// siap — pemanggil memakai hasil jalur Jepang apa adanya.
+  Future<List<String>?> _translateChinese(List<String> lines) async {
+    if (await checkChineseModels()) {
+      final out = <String>[];
+      for (final line in lines) {
+        try {
+          out.add(await _engine.translateTextFrom(line, chineseBcp));
+        } catch (_) {
+          out.add(line);
+        }
+      }
+      return out;
+    }
+    final fallback = bergamotFallback;
+    if (fallback != null) {
+      return fallback.translateBatchFrom(lines, chineseBcp);
+    }
+    return null;
   }
 
   Future<void> dispose() => _engine.close();

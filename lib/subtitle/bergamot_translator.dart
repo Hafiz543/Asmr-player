@@ -22,16 +22,19 @@ import 'package:path/path.dart' as p;
 /// - en-id "tiny" (Release):
 ///   model.enid.intgemm.alphas.bin.gz ~12,5 MB + vocab ~0,4 MB +
 ///   lex ~1,7 MB.
-/// Total unduhan manual ~53 MB (.gz). Sumber: registry Mozilla
+/// - zh-en "base-memory" (Release Android, v0.9.0 — fallback judul
+///   Cina): model.zhen.intgemm.alphas.bin.gz (uncompressed
+///   ~44,0 MB) + vocab.zhen.spm + lex.50.50.zhen.s2t.bin.
+/// Total unduhan manual ~90 MB (.gz). Sumber: registry Mozilla
 /// https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/db/models.json
 /// (baseUrl di dalamnya). Model Mozilla berlisensi MPL-2.0.
 ///
-/// Import di aplikasi: pengguna memilih ke-6 file .gz (atau file
+/// Import di aplikasi: pengguna memilih ke-9 file .gz (atau file
 /// yang sudah di-decompress), aplikasi men-decompress (gzip) dan
 /// menyalinnya ke penyimpanan aplikasi
-/// (`bergamot/ja-en/` + `bergamot/en-id/`), lalu memvalidasi.
-/// Saran untuk koneksi lambat: unduh file di laptop/PC lalu
-/// pindahkan ke HP lewat kabel/USB, baru import di aplikasi.
+/// (`bergamot/ja-en/` + `bergamot/zh-en/` + `bergamot/en-id/`), lalu
+/// memvalidasi. Saran untuk koneksi lambat: unduh file di laptop/PC
+/// lalu pindahkan ke HP lewat kabel/USB, baru import di aplikasi.
 ///
 /// Kualitas: model Mozilla (BLEU/chrF terukur di registry) umumnya
 /// lebih natural daripada ML Kit per-baris-tanpa-konteks, tapi pivot
@@ -44,7 +47,8 @@ class BergamotTranslator {
   }) : _engine = engine ?? RealMarianEngine();
 
   /// Folder dasar penyimpanan model (mis. .../app_docs/bergamot).
-  /// Isinya: `ja-en/` dan `en-id/`, masing-masing berisi 3 file.
+  /// Isinya: `ja-en/`, `zh-en/` dan `en-id/`, masing-masing berisi
+  /// 3 file.
   final Directory baseDir;
 
   final MarianEngine _engine;
@@ -52,12 +56,21 @@ class BergamotTranslator {
   static const String jaEnKey = 'ja-en';
   static const String enIdKey = 'en-id';
 
+  /// Arah Cina→Inggris (v0.9.0): fallback judul track berbahasa
+  /// Cina — pivot zh-en lalu en-id.
+  static const String zhEnKey = 'zh-en';
+
   /// Nama file per arah (setelah di-decompress; .gz diterima saat import).
   static const Map<String, Map<String, String>> modelFiles = {
     jaEnKey: {
       'model': 'model.jaen.intgemm.alphas.bin',
       'vocab': 'vocab.jaen.spm',
       'lex': 'lex.50.50.jaen.s2t.bin',
+    },
+    zhEnKey: {
+      'model': 'model.zhen.intgemm.alphas.bin',
+      'vocab': 'vocab.zhen.spm',
+      'lex': 'lex.50.50.zhen.s2t.bin',
     },
     enIdKey: {
       'model': 'model.enid.intgemm.alphas.bin',
@@ -67,8 +80,10 @@ class BergamotTranslator {
   };
 
   /// URL unduhan langsung (.gz) — ditampilkan di Pengaturan supaya
-  /// Fiz bisa mengunduh sendiri. Varian ja-en yang dipakai adalah
-  /// "base-memory" (Release Android, lebih kecil & hemat memori).
+  /// Fiz bisa mengunduh sendiri. Varian ja-en dan zh-en yang dipakai
+  /// adalah "base-memory" (Release Android, lebih kecil & hemat
+  /// memori). URL disalin persis dari registry Mozilla
+  /// (.../db/models.json, baseUrl di dalamnya) — JANGAN ditebak.
   static const Map<String, Map<String, String>> downloadUrls = {
     jaEnKey: {
       'model':
@@ -77,6 +92,14 @@ class BergamotTranslator {
           'https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/models/ja-en/cjk_retrain_base-memory_NLRJLD_pQFyrvgKtbie2nA/exported/vocab.jaen.spm.gz',
       'lex':
           'https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/models/ja-en/cjk_retrain_base-memory_NLRJLD_pQFyrvgKtbie2nA/exported/lex.50.50.jaen.s2t.bin.gz',
+    },
+    zhEnKey: {
+      'model':
+          'https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/models/zh-en/cjk_retrain_base-memory_cNY_yaJCStGwnTeXgW8A5w/exported/model.zhen.intgemm.alphas.bin.gz',
+      'vocab':
+          'https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/models/zh-en/cjk_retrain_base-memory_cNY_yaJCStGwnTeXgW8A5w/exported/vocab.zhen.spm.gz',
+      'lex':
+          'https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/models/zh-en/cjk_retrain_base-memory_cNY_yaJCStGwnTeXgW8A5w/exported/lex.50.50.zhen.s2t.bin.gz',
     },
     enIdKey: {
       'model':
@@ -107,10 +130,16 @@ class BergamotTranslator {
         (await missingFiles(enIdKey)).isEmpty;
   }
 
+  /// Apakah arah Cina lengkap di disk (zh-en + en-id, v0.9.0).
+  Future<bool> checkChineseModels() async {
+    return (await missingFiles(zhEnKey)).isEmpty &&
+        (await missingFiles(enIdKey)).isEmpty;
+  }
+
   /// Status singkat per arah untuk UI ("lengkap" / "kurang: ...").
   Future<Map<String, String>> status() async {
     final out = <String, String>{};
-    for (final key in const [jaEnKey, enIdKey]) {
+    for (final key in const [jaEnKey, zhEnKey, enIdKey]) {
       final missing = await missingFiles(key);
       out[key] = missing.isEmpty
           ? 'lengkap'
@@ -123,9 +152,10 @@ class BergamotTranslator {
   ///
   /// [paths] = path file yang dipilih (boleh .gz atau sudah
   /// di-decompress). File dikenali dari namanya: mengandung "jaen"
-  /// -> ja-en, "enid" -> en-id; awalan "model."/"vocab."/"lex."
-  /// menentukan jenisnya. File .gz di-decompress (streaming) ke
-  /// folder model; file biasa disalin apa adanya.
+  /// -> ja-en, "zhen" -> zh-en, "enid" -> en-id; awalan
+  /// "model."/"vocab."/"lex." menentukan jenisnya. File .gz
+  /// di-decompress (streaming) ke folder model; file biasa disalin
+  /// apa adanya.
   /// Mengembalikan daftar file yang berhasil diimport (nama tujuan);
   /// file yang tidak dikenali dilewati dan dicatat di [skipped].
   Future<BergamotImportResult> importFiles(
@@ -171,6 +201,8 @@ class BergamotTranslator {
     final String key;
     if (lower.contains('jaen')) {
       key = jaEnKey;
+    } else if (lower.contains('zhen')) {
+      key = zhEnKey;
     } else if (lower.contains('enid')) {
       key = enIdKey;
     } else {
@@ -217,23 +249,43 @@ alignment: soft
 ''';
   }
 
-  bool _loaded = false;
+  /// Arah model yang sudah dimuat ke engine (per kunci, v0.9.0 —
+  /// dulu satu flag untuk ja-en + en-id; sekarang ada arah ketiga
+  /// zh-en yang dimuat terpisah saat fallback Cina dipakai).
+  final Set<String> _loadedKeys = {};
+
+  Future<void> _loadKey(String key) async {
+    if (_loadedKeys.contains(key)) return;
+    await _engine.loadModel(configFor(key), key);
+    _loadedKeys.add(key);
+  }
 
   /// Terjemahkan [lines] Jepang -> Indonesia lewat pivot
   /// ja-en lalu en-id. Mengembalikan null kalau model belum lengkap.
   /// Baris kosong dikembalikan apa adanya; baris yang gagal
   /// diterjemahkan dikembalikan apa adanya (Jepang).
-  Future<List<String>?> translateBatch(List<String> lines) async {
+  Future<List<String>?> translateBatch(List<String> lines) =>
+      translateBatchFrom(lines, 'ja');
+
+  /// Terjemahkan [lines] dari bahasa sumber [sourceBcp] ('ja' atau
+  /// 'zh', v0.9.0) ke Indonesia lewat pivot ke Inggris. 'zh' memakai
+  /// model zh-en + en-id (fallback judul Cina). Mengembalikan null
+  /// kalau model arah itu belum lengkap.
+  Future<List<String>?> translateBatchFrom(
+    List<String> lines,
+    String sourceBcp,
+  ) async {
     if (lines.isEmpty) return const [];
-    if (!await checkModels()) return null;
+    final firstKey = sourceBcp == 'zh' ? zhEnKey : jaEnKey;
+    if ((await missingFiles(firstKey)).isNotEmpty ||
+        (await missingFiles(enIdKey)).isNotEmpty) {
+      return null;
+    }
     try {
       await _engine.initializeService();
-      if (!_loaded) {
-        await _engine.loadModel(configFor(jaEnKey), jaEnKey);
-        await _engine.loadModel(configFor(enIdKey), enIdKey);
-        _loaded = true;
-      }
-      final out = await _engine.pivotMultiple(lines, jaEnKey, enIdKey);
+      await _loadKey(firstKey);
+      await _loadKey(enIdKey);
+      final out = await _engine.pivotMultiple(lines, firstKey, enIdKey);
       if (out.length != lines.length) return null;
       return out;
     } catch (_) {

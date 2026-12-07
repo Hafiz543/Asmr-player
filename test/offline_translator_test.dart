@@ -33,6 +33,10 @@ class _FakeEngine implements OfflineTranslateEngine {
   }
 
   @override
+  Future<String> translateTextFrom(String text, String sourceBcp) async =>
+      translateText(text);
+
+  @override
   Future<void> close() async {}
 }
 

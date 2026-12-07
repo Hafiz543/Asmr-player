@@ -68,6 +68,19 @@ class NativeTranslatorEngine implements OfflineTranslateEngine {
     return out ?? text;
   }
 
+  /// Terjemahkan [text] dari bahasa sumber [sourceBcp] ('ja' atau
+  /// 'zh', v0.9.0 — judul Cina). Diteruskan ke plugin native sebagai
+  /// argumen `source`; plugin memakai translator yang sesuai
+  /// (Jepang→Indonesia atau Cina→Indonesia).
+  @override
+  Future<String> translateTextFrom(String text, String sourceBcp) async {
+    final out = await _channel.invokeMethod<String>(
+      'translate',
+      {'text': text, 'source': sourceBcp},
+    );
+    return out ?? text;
+  }
+
   @override
   Future<void> close() async {
     try {

@@ -264,10 +264,11 @@ void main() {
       expect(cfg, contains('beam-size: 1'));
     });
 
-    test('downloadUrls: 6 URL .gz Mozilla (ja-en base-memory + en-id)',
-        () {
+    test('downloadUrls: 9 URL .gz Mozilla (ja-en base-memory + '
+        'zh-en base-memory + en-id)', () {
       final urls = BergamotTranslator.downloadUrls;
-      expect(urls.length, 2);
+      expect(urls.length, 3);
+      expect(urls.keys, ['ja-en', 'zh-en', 'en-id']);
       for (final dir in urls.values) {
         expect(dir.length, 3);
         for (final url in dir.values) {
@@ -321,6 +322,10 @@ class _HangingEngine implements OfflineTranslateEngine {
   Future<String> translateText(String text) async => text;
 
   @override
+  Future<String> translateTextFrom(String text, String sourceBcp) async =>
+      translateText(text);
+
+  @override
   Future<void> close() async {}
 }
 
@@ -345,6 +350,10 @@ class _MissingPluginEngine implements OfflineTranslateEngine {
 
   @override
   Future<String> translateText(String text) async => text;
+
+  @override
+  Future<String> translateTextFrom(String text, String sourceBcp) async =>
+      translateText(text);
 
   @override
   Future<void> close() async {}
@@ -376,6 +385,10 @@ class _FlakyEngine implements OfflineTranslateEngine {
   Future<String> translateText(String text) async => text;
 
   @override
+  Future<String> translateTextFrom(String text, String sourceBcp) async =>
+      translateText(text);
+
+  @override
   Future<void> close() async {}
 }
 
@@ -402,6 +415,10 @@ class _CountingEngine implements OfflineTranslateEngine {
   Future<String> translateText(String text) async => text;
 
   @override
+  Future<String> translateTextFrom(String text, String sourceBcp) async =>
+      translateText(text);
+
+  @override
   Future<void> close() async {}
 }
 
@@ -418,6 +435,10 @@ class _SlowEngine implements OfflineTranslateEngine {
 
   @override
   Future<String> translateText(String text) async => text;
+
+  @override
+  Future<String> translateTextFrom(String text, String sourceBcp) async =>
+      translateText(text);
 
   @override
   Future<void> close() async {}

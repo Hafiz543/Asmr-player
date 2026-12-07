@@ -52,12 +52,127 @@ class QueueItem {
 ///     terbukti jalan) lalu putar file lokal;
 ///  5. kalau semua gagal: `playbackError` terisi pesan yang bisa
 ///     dibaca + tombol "Coba lagi" di UI — TIDAK PERNAH diam lagi.
+///
+/// v0.9.0 — perbaikan pemutaran (Fiz, v0.8.4 di HP: tap track ->
+/// "just_audio_background supports only a single player instance";
+/// file yang sudah diunduh bisa diputar, streaming tidak):
+///
+/// AKAR MASALAH (terbukti dari source package):
+/// - `JustAudioBackground.init()` melempar error itu kalau
+///   `_playerId != null` — dan `_playerId` HANYA dibersihkan oleh
+///   `disposePlayer` kalau id-nya cocok; `disposeAllPlayers` TIDAK
+///   membersihkannya. `AudioPlayer` baru selalu memanggil `init`
+///   dengan id baru saat aktivasi pertama.
+/// - v0.7.0 menunggu init max 5 detik di main(), lalu membuat
+///   player. Kalau init belum selesai saat timeout habis, player
+///   dibuat sementara init masih berjalan — platform bisa tertukar
+///   DI BAWAH player yang hidup, dan aktivasi berikutnya (tap
+///   track lain / "Coba lagi") melempar "single player instance".
+///   Aktivasi PERTAMA berhasil (makanya file unduhan bisa diputar),
+///   aktivasi berikutnya gagal.
+/// - `.timeout(45s)` di `_setSourceUri` tidak membatalkan load
+///   native yang sedang jalan, jadi percobaan berikutnya bisa
+///   bertumpuk dengan load sebelumnya.
+///
+/// Perbaikan v0.9.0:
+/// 1. Player MALAS dan TUNGGAL: `AudioPlayer` TIDAK dibuat di
+///    constructor — dibuat sekali saat first play, SETELAH future
+///    `JustAudioBackground.init()` selesai (main() memulai init
+///    segera tapi tidak menunggu sebelum runApp; PlayerService
+///    menunggu future itu max 10 detik di first play).
+/// 2. Serialisasi `_playCurrent`: token generasi — percobaan lama
+///    yang kedaluwarsa abort sebelum `setAudioSource` baru; load
+///    in-flight dihentikan (`stop()`) sebelum source baru dipasang.
+/// 3. Pemulihan satu kali: kalau error "single player instance"
+///    muncul, dispose player lama (membersihkan `_playerId`), buat
+///    player baru, ulangi track sekali; kalau tetap gagal, tampilkan
+///    error jujur lewat `playbackError`.
 class PlayerService extends ChangeNotifier {
-  PlayerService() : _player = AudioPlayer() {
-    _positionSub = _player.positionStream.listen(_onPosition);
+  PlayerService({
+    this.backgroundInitFuture,
+    AudioPlayer Function()? playerFactory,
+    this.initWaitTimeout = const Duration(seconds: 10),
+  }) : _playerFactory = playerFactory ?? AudioPlayer.new;
+
+  /// Future `JustAudioBackground.init()` yang dimulai main() (tidak
+  /// di-await di main supaya startup tetap cepat). Ditunggu di first
+  /// play, max [initWaitTimeout], SEBELUM AudioPlayer dibuat.
+  final Future<void>? backgroundInitFuture;
+
+  /// Factory player (default `AudioPlayer.new`; di-override di test
+  /// dengan player palsu supaya serialisasi/pemulihan bisa diuji
+  /// tanpa platform asli).
+  final AudioPlayer Function() _playerFactory;
+
+  /// Batas tunggu init background di first play (default 10 detik).
+  final Duration initWaitTimeout;
+
+  /// Player tunggal (null = belum dibuat; malas, v0.9.0).
+  AudioPlayer? _player;
+
+  /// Future pembuatan player yang sedang berjalan (supaya dua
+  /// pemanggil bersamaan tidak membuat dua player).
+  Future<AudioPlayer>? _playerCreation;
+
+  /// True kalau player sudah dibuat.
+  bool get hasPlayer => _player != null;
+
+  /// Buat (atau kembalikan) player tunggal. Menunggu init background
+  /// selesai dulu (max [initWaitTimeout]); kalau init menggantung,
+  /// player tetap dibuat di platform yang sedang aktif — bunyi tetap
+  /// jalan, hanya notifikasi background yang mungkin tidak muncul.
+  Future<AudioPlayer> ensurePlayer() async {
+    final existing = _player;
+    if (existing != null) return existing;
+    final creating = _playerCreation;
+    if (creating != null) return creating;
+    final future = _createPlayer();
+    _playerCreation = future;
+    try {
+      return await future;
+    } catch (e) {
+      // Pembuatan gagal: kosongkan lagi supaya percobaan berikutnya
+      // boleh mencoba lagi, bukan melempar error lama selamanya.
+      _playerCreation = null;
+      rethrow;
+    }
   }
 
-  final AudioPlayer _player;
+  Future<AudioPlayer> _createPlayer() async {
+    final initFuture = backgroundInitFuture;
+    if (initFuture != null) {
+      try {
+        await initFuture.timeout(initWaitTimeout);
+      } catch (_) {
+        // Init gagal/timeout: lanjut dengan platform yang aktif.
+      }
+    }
+    final created = _playerFactory();
+    _player = created;
+    _positionSub = created.positionStream.listen(_onPosition);
+    return created;
+  }
+
+  /// Buang player lama dan buat yang baru (pemulihan "single player
+  /// instance", v0.9.0). `dispose()` memanggil `disposePlayer`
+  /// dengan id player lama — itu yang membersihkan `_playerId` di
+  /// plugin background, jadi player baru bisa init dengan id baru.
+  Future<AudioPlayer> _recreatePlayer() async {
+    final old = _player;
+    _player = null;
+    _playerCreation = null;
+    await _positionSub?.cancel();
+    _positionSub = null;
+    if (old != null) {
+      try {
+        await old.dispose();
+      } catch (_) {
+        // Dispose lama tidak boleh menggagalkan pemulihan.
+      }
+    }
+    return ensurePlayer();
+  }
+
   final List<QueueItem> _queue = [];
   int _index = -1;
   QueueItem? _current;
@@ -98,12 +213,14 @@ class PlayerService extends ChangeNotifier {
     final end = segmentEnd;
     final start = segmentStart;
     if (end == null || start == null) return;
+    final player = _player;
+    if (player == null) return;
     if (pos >= end) {
       if (segmentLoop) {
-        unawaited(_player.seek(start));
+        unawaited(player.seek(start));
       } else {
         // Berhenti di akhir segmen, kembali ke awal segmen.
-        unawaited(_player.pause().then((_) => _player.seek(start)));
+        unawaited(player.pause().then((_) => player.seek(start)));
       }
     }
   }
@@ -134,18 +251,27 @@ class PlayerService extends ChangeNotifier {
 
   DateTime? get sleepEndsAt => _sleepEndsAt;
 
-  AudioPlayer get player => _player;
+  /// Player mentah (null sebelum first play, v0.9.0 — player malas).
+  /// Pemakai di UI memakai `?.` (lihat player_page.dart).
+  AudioPlayer? get player => _player;
   List<QueueItem> get queue => List.unmodifiable(_queue);
   int get currentIndex => _index;
   QueueItem? get current => _current;
 
-  Stream<Duration> get positionStream => _player.positionStream;
-  Stream<Duration?> get durationStream => _player.durationStream;
-  Stream<PlayerState> get playerStateStream => _player.playerStateStream;
+  /// Stream-stream player — kosong sampai player dibuat (v0.9.0).
+  /// PlayerPage hanya dibuka saat track sedang diputar (player sudah
+  /// ada), jadi stream kosong di sini hanya pengaman, bukan jalur
+  /// normal.
+  Stream<Duration> get positionStream =>
+      _player?.positionStream ?? const Stream<Duration>.empty();
+  Stream<Duration?> get durationStream =>
+      _player?.durationStream ?? const Stream<Duration?>.empty();
+  Stream<PlayerState> get playerStateStream =>
+      _player?.playerStateStream ?? const Stream<PlayerState>.empty();
   Stream<SequenceState?> get sequenceStateStream =>
-      _player.sequenceStateStream;
+      _player?.sequenceStateStream ?? const Stream<SequenceState?>.empty();
 
-  Duration? get duration => _player.duration;
+  Duration? get duration => _player?.duration;
 
   Future<void> playQueue(
     List<QueueItem> items,
@@ -189,29 +315,77 @@ class PlayerService extends ChangeNotifier {
             : (item.work.circle?.name ?? ''),
       );
 
-  Future<void> _setSourceUri(String url, QueueItem item) async {
+  Future<void> _setSourceUri(
+    String url,
+    QueueItem item,
+    AudioPlayer player,
+  ) async {
+    // v0.9.0: hentikan load sebelumnya yang mungkin masih in-flight
+    // di native SEBELUM memasang source baru — timeout Dart (45 dtk)
+    // tidak membatalkan load native, jadi tanpa stop() ini load lama
+    // bisa bertumpuk dengan load baru dan mengacaukan aktivasi.
+    try {
+      await player.stop();
+    } catch (_) {}
     final uri = Uri.parse(url);
-    await _player
+    await player
         .setAudioSource(AudioSource.uri(uri, tag: _mediaTag(item)))
         .timeout(const Duration(seconds: 45));
   }
 
-  Future<void> _setSourceFile(String path, QueueItem item) async {
-    await _player
+  Future<void> _setSourceFile(
+    String path,
+    QueueItem item,
+    AudioPlayer player,
+  ) async {
+    try {
+      await player.stop();
+    } catch (_) {}
+    await player
         .setAudioSource(AudioSource.file(path, tag: _mediaTag(item)))
         .timeout(const Duration(seconds: 30));
   }
 
-  void _finishOk() {
+  void _finishOk(int gen) {
+    // Percobaan kedaluwarsa tidak boleh menimpa state percobaan baru.
+    if (_isStale(gen)) return;
     isPreparing = false;
     playbackError = null;
     notifyListeners();
   }
 
+  /// Nomor generasi pemutaran (v0.9.0): tiap `_playCurrent` menaikkan
+  /// nomor ini; percobaan dengan nomor lama dianggap kedaluwarsa dan
+  /// harus abort — tidak boleh memanggil play() atau menimpa state
+  /// setelah percobaan baru dimulai.
+  int _playGeneration = 0;
+
+  bool _isStale(int gen) => gen != _playGeneration;
+
+  /// True kalau [e] adalah error "single player instance" dari
+  /// just_audio_background — pemicu pemulihan di `_runPlayCurrent`.
+  static bool isSinglePlayerInstanceError(Object? e) =>
+      e.toString().toLowerCase().contains('single player instance');
+
   /// Coba putar track saat ini lewat semua jalur (lihat doc kelas).
   /// TIDAK PERNAH throw ke pemanggil: kegagalan total dicatat di
   /// [playbackError] dan ditampilkan UI dengan tombol "Coba lagi".
+  /// v0.9.0: tiap panggilan menaikkan generasi — percobaan lama
+  /// yang kedaluwarsa abort (lihat [_runPlayCurrent]).
   Future<void> _playCurrent() async {
+    if (_index < 0 || _index >= _queue.length) return;
+    final gen = ++_playGeneration;
+    await _runPlayCurrent(gen, allowRecovery: true);
+  }
+
+  /// Satu percobaan pemutaran (lihat doc kelas untuk urutan jalur).
+  /// [allowRecovery]: kalau error "single player instance" muncul
+  /// dan ini masih true, player dibuat ulang sekali lalu percobaan
+  /// diulang satu kali (v0.9.0).
+  Future<void> _runPlayCurrent(
+    int gen, {
+    required bool allowRecovery,
+  }) async {
     if (_index < 0 || _index >= _queue.length) return;
     final item = _queue[_index];
     _current = item;
@@ -222,11 +396,27 @@ class PlayerService extends ChangeNotifier {
     notifyListeners();
     Object? lastError;
 
+    // Player malas (v0.9.0): dibuat di sini, setelah init background
+    // selesai — bukan di constructor.
+    AudioPlayer player;
+    try {
+      player = await ensurePlayer();
+    } catch (e) {
+      if (_isStale(gen)) return;
+      isPreparing = false;
+      playbackError = _friendlyPlaybackError(e);
+      notifyListeners();
+      return;
+    }
+    if (_isStale(gen)) return;
+
     Future<bool> tryPlayUri(String url) async {
-      if (url.isEmpty) return false;
+      if (url.isEmpty || _isStale(gen)) return false;
       try {
-        await _setSourceUri(url, item);
-        await _player.play();
+        await _setSourceUri(url, item, player);
+        if (_isStale(gen)) return false;
+        await player.play();
+        if (_isStale(gen)) return false;
         return true;
       } catch (e) {
         lastError = e;
@@ -239,22 +429,26 @@ class PlayerService extends ChangeNotifier {
     final local = _localPathOverride;
     if (local != null) {
       try {
-        await _setSourceFile(local, item);
-        await _player.play();
-        _finishOk();
+        await _setSourceFile(local, item, player);
+        if (_isStale(gen)) return;
+        await player.play();
+        if (_isStale(gen)) return;
+        _finishOk(gen);
         return;
       } catch (e) {
         lastError = e;
       }
     }
+    if (_isStale(gen)) return;
 
     // 2. Kandidat stream berurutan (CDN langsung, lalu URL API).
     final candidates = _lastStreamCandidates?.call(item) ?? const <String>[];
     for (final url in candidates) {
       if (await tryPlayUri(url)) {
-        _finishOk();
+        _finishOk(gen);
         return;
       }
+      if (_isStale(gen)) return;
     }
 
     // 3. Login guest ulang (token bisa basi/kosong), lalu ulangi
@@ -263,11 +457,13 @@ class PlayerService extends ChangeNotifier {
       try {
         await _lastEnsureLoggedIn!();
       } catch (_) {}
+      if (_isStale(gen)) return;
       for (final url in _lastStreamCandidates?.call(item) ?? const <String>[]) {
         if (await tryPlayUri(url)) {
-          _finishOk();
+          _finishOk(gen);
           return;
         }
+        if (_isStale(gen)) return;
       }
     }
 
@@ -276,10 +472,13 @@ class PlayerService extends ChangeNotifier {
     if (_lastDownloadLocalFor != null) {
       try {
         final path = await _lastDownloadLocalFor!(item);
+        if (_isStale(gen)) return;
         if (path != null && path.isNotEmpty) {
-          await _setSourceFile(path, item);
-          await _player.play();
-          _finishOk();
+          await _setSourceFile(path, item, player);
+          if (_isStale(gen)) return;
+          await player.play();
+          if (_isStale(gen)) return;
+          _finishOk(gen);
           return;
         }
       } catch (e) {
@@ -287,7 +486,29 @@ class PlayerService extends ChangeNotifier {
       }
     }
 
+    // 5a. Pemulihan "single player instance" (v0.9.0): dispose
+    // player lama (membersihkan _playerId di plugin background),
+    // buat player baru, ulangi track sekali. Dibatasi sekali per
+    // pemanggilan _playCurrent.
+    if (allowRecovery && isSinglePlayerInstanceError(lastError)) {
+      try {
+        player = await _recreatePlayer();
+      } catch (_) {
+        // Pembuatan ulang gagal: jatuh ke error jujur di bawah.
+        if (!_isStale(gen)) {
+          isPreparing = false;
+          playbackError = _friendlyPlaybackError(lastError);
+          notifyListeners();
+        }
+        return;
+      }
+      if (_isStale(gen)) return;
+      await _runPlayCurrent(gen, allowRecovery: false);
+      return;
+    }
+
     // 5. Semua jalur gagal: catat error, jangan diam.
+    if (_isStale(gen)) return;
     isPreparing = false;
     playbackError = _friendlyPlaybackError(lastError);
     notifyListeners();
@@ -390,11 +611,15 @@ class PlayerService extends ChangeNotifier {
       await retryCurrent();
       return;
     }
+    // v0.9.0: player belum dibuat (belum pernah play) -> tidak ada
+    // yang bisa di-toggle.
+    final player = _player;
+    if (player == null) return;
     try {
-      if (_player.playing) {
-        await _player.pause();
+      if (player.playing) {
+        await player.pause();
       } else {
-        await _player.play();
+        await player.play();
       }
     } catch (e) {
       playbackError = _friendlyPlaybackError(e);
@@ -402,16 +627,20 @@ class PlayerService extends ChangeNotifier {
     }
   }
 
-  Future<void> seek(Duration position) => _player.seek(position);
+  Future<void> seek(Duration position) async {
+    await _player?.seek(position);
+  }
 
-  Future<void> setSpeed(double speed) => _player.setSpeed(speed);
+  Future<void> setSpeed(double speed) async {
+    await _player?.setSpeed(speed);
+  }
 
   Future<void> setSleepTimer(Duration duration, VoidCallback onDone) async {
     _sleepTimer?.cancel();
     _sleepEndsAt = DateTime.now().add(duration);
     _sleepTimer = Timer(duration, () async {
       _sleepEndsAt = null;
-      await _player.pause();
+      await _player?.pause();
       onDone();
       notifyListeners();
     });
@@ -429,8 +658,12 @@ class PlayerService extends ChangeNotifier {
 
   /// Berhenti total dan kosongkan antrean (tombol X di mini player).
   Future<void> stop() async {
+    // v0.9.0: naikkan generasi supaya percobaan _playCurrent yang
+    // mungkin masih in-flight abort dan tidak memutar lagi setelah
+    // stop.
+    _playGeneration++;
     clearSegment();
-    await _player.stop();
+    await _player?.stop();
     _queue.clear();
     _index = -1;
     _current = null;
@@ -444,7 +677,7 @@ class PlayerService extends ChangeNotifier {
   Future<void> dispose() async {
     _sleepTimer?.cancel();
     await _positionSub?.cancel();
-    await _player.dispose();
+    await _player?.dispose();
     super.dispose();
   }
 }

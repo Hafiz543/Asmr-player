@@ -44,17 +44,22 @@ import io.flutter.plugin.common.MethodChannel
 ///
 /// Method channel: `suara_asmr_translator`
 /// - `ping` -> "ok"
-/// - `isModelDownloaded` {language: "ja"|"id"} -> bool
+/// - `isModelDownloaded` {language: "ja"|"zh"|"id"} -> bool
 /// - `downloadModel` {language, requireWifi: bool} -> bool
 ///   (menunggu Task ML Kit sampai selesai; di koneksi lambat bisa
 ///   berjam-jam — sisi Dart menjalankan ini di background tanpa
 ///   timeout, lihat ModelDownloadService)
 /// - `deleteModel` {language} -> bool
-/// - `translate` {text} -> String (model harus sudah terunduh)
-/// - `close` -> null (menutup Translator)
+/// - `translate` {text, source: "ja"|"zh"} -> String (model harus
+///   sudah terunduh; v0.9.0: source "zh" untuk judul Cina)
+/// - `close` -> null (menutup semua Translator)
 class SuaraAsmrTranslatorPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private var channel: MethodChannel? = null
-    private var translator: Translator? = null
+
+    // v0.9.0: satu Translator per bahasa sumber (Jepang + Cina).
+    // ML Kit Translator terikat ke pasangan bahasa saat dibuat, jadi
+    // tidak bisa satu instance dipakai untuk dua sumber.
+    private val translators = mutableMapOf<String, Translator>()
 
     companion object {
         const val CHANNEL_NAME = "suara_asmr_translator"
@@ -69,11 +74,7 @@ class SuaraAsmrTranslatorPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel?.setMethodCallHandler(null)
         channel = null
-        try {
-            translator?.close()
-        } catch (_: Exception) {
-        }
-        translator = null
+        closeAllTranslators()
     }
 
     // v0.8.3: implementasi eksplisit MethodCallHandler. Sebelumnya
@@ -85,21 +86,40 @@ class SuaraAsmrTranslatorPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
     }
 
     private fun modelFor(language: String): TranslateRemoteModel {
-        val code = if (language == "id") {
-            TranslateLanguage.INDONESIAN
-        } else {
-            TranslateLanguage.JAPANESE
+        // v0.9.0: 'zh' = model Cina (TranslateLanguage.CHINESE)
+        // untuk fallback judul track berbahasa Cina.
+        val code = when (language) {
+            "id" -> TranslateLanguage.INDONESIAN
+            "zh" -> TranslateLanguage.CHINESE
+            else -> TranslateLanguage.JAPANESE
         }
         return TranslateRemoteModel.Builder(code).build()
     }
 
-    private fun getTranslator(): Translator {
-        return translator ?: Translation.getClient(
-            TranslatorOptions.Builder()
-                .setSourceLanguage(TranslateLanguage.JAPANESE)
-                .setTargetLanguage(TranslateLanguage.INDONESIAN)
-                .build(),
-        ).also { translator = it }
+    private fun getTranslator(source: String): Translator {
+        return translators.getOrPut(source) {
+            val src = if (source == "zh") {
+                TranslateLanguage.CHINESE
+            } else {
+                TranslateLanguage.JAPANESE
+            }
+            Translation.getClient(
+                TranslatorOptions.Builder()
+                    .setSourceLanguage(src)
+                    .setTargetLanguage(TranslateLanguage.INDONESIAN)
+                    .build(),
+            )
+        }
+    }
+
+    private fun closeAllTranslators() {
+        for ((_, t) in translators) {
+            try {
+                t.close()
+            } catch (_: Exception) {
+            }
+        }
+        translators.clear()
     }
 
     private fun handle(call: MethodCall, result: MethodChannel.Result) {
@@ -178,8 +198,10 @@ class SuaraAsmrTranslatorPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
             }
             "translate" -> {
                 val text = call.argument<String>("text") ?: ""
+                // v0.9.0: sumber "zh" untuk judul Cina; default "ja".
+                val source = call.argument<String>("source") ?: "ja"
                 try {
-                    getTranslator()
+                    getTranslator(source)
                         .translate(text)
                         .addOnSuccessListener { translated ->
                             result.success(translated)
@@ -200,11 +222,7 @@ class SuaraAsmrTranslatorPlugin : FlutterPlugin, MethodChannel.MethodCallHandler
                 }
             }
             "close" -> {
-                try {
-                    translator?.close()
-                } catch (_: Exception) {
-                }
-                translator = null
+                closeAllTranslators()
                 result.success(null)
             }
             else -> result.notImplemented()

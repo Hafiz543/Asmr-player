@@ -101,6 +101,12 @@ class AppDeps {
   /// [AppStore.translationCache]). Mengembalikan peta judul asli ->
   /// terjemahan; judul yang gagal diterjemahkan tidak ada di peta
   /// (pemanggil menampilkan judul asli).
+  ///
+  /// v0.9.0: jalur offline memakai fallback Cina — judul track
+  /// kebanyakan berbahasa Cina (mis. 视频1 相爱.mp3) dan jalur Jepang
+  /// mengembalikannya apa adanya; judul yang tidak berubah oleh
+  /// jalur Jepang dicoba lagi lewat jalur Cina→Indonesia (model Cina
+  /// ML Kit kalau siap, kalau tidak Bergamot zh-en→en-id).
   Future<Map<String, String>> translateTrackTitles(
     List<String> titles,
   ) async {
@@ -131,7 +137,10 @@ class AppDeps {
     List<String>? translated;
     try {
       if (useOffline) {
-        translated = await offlineTranslator.translateBatch(todo);
+        translated = await offlineTranslator.translateBatch(
+          todo,
+          tryChineseFallback: true,
+        );
       } else {
         translated = await translator.translateBatch(todo, geminiKey);
       }

@@ -59,8 +59,12 @@ enum ModelDownloadPhase {
 ///
 /// Progres: ML Kit TIDAK memberi API progres persen/MB — yang
 /// ditampilkan adalah langkah (cek plugin → cek model → unduh
-/// Jepang → unduh Indonesia), percobaan ke-n, dan WAKTU BERLALU
-/// sejak unduhan dimulai, supaya Fiz tahu unduhannya hidup.
+/// Jepang → unduh Cina → unduh Indonesia), percobaan ke-n, dan
+/// WAKTU BERLALU sejak unduhan dimulai, supaya Fiz tahu unduhannya
+/// hidup. Model Cina (v0.9.0) bersifat OPSIONAL: kalau unduhannya
+/// gagal setelah semua percobaan, unduhan Jepang + Indonesia tetap
+/// diselesaikan dan aplikasi tetap jalan — hanya judul Cina yang
+/// tidak bisa diterjemahkan offline.
 class ModelDownloadService extends ChangeNotifier {
   ModelDownloadService({
     required this._translator,
@@ -74,7 +78,7 @@ class ModelDownloadService extends ChangeNotifier {
   ModelDownloadPhase _phase = ModelDownloadPhase.idle;
   ModelDownloadPhase get phase => _phase;
 
-  /// Teks langkah saat ini ("Langkah 2/4: mengunduh model Jepang…").
+  /// Teks langkah saat ini ("Langkah 3/5: mengunduh model Cina…").
   String _step = 'Belum mengunduh.';
   String get step => _step;
 
@@ -128,6 +132,10 @@ class ModelDownloadService extends ChangeNotifier {
 
   final List<Duration> _retryBackoff;
 
+  /// True kalau model Cina gagal diunduh (opsional, v0.9.0) —
+  /// ditampilkan sebagai catatan di langkah akhir, bukan error.
+  bool _chineseFailed = false;
+
   /// Mulai unduhan di background. Kalau sudah berjalan, tidak
   /// memulai yang kedua (no-op) — tidak ada unduhan ganda.
   /// Mengembalikan Future yang selesai saat unduhan selesai/gagal/
@@ -174,9 +182,10 @@ class ModelDownloadService extends ChangeNotifier {
     _phase = ModelDownloadPhase.checking;
     _startedAt = DateTime.now();
     _elapsed = Duration.zero;
+    _chineseFailed = false;
     _startElapsedTimer();
     await _store.setModelDownloadPending(true);
-    _setStep('Langkah 1/4: memeriksa plugin penerjemah…');
+    _setStep('Langkah 1/5: memeriksa plugin penerjemah…');
     notifyListeners();
 
     // Langkah 1: self-test registrasi plugin native.
@@ -197,15 +206,24 @@ class ModelDownloadService extends ChangeNotifier {
       return;
     }
 
-    // Langkah 2–4: unduh Jepang lalu Indonesia.
-    for (final bcp in const [
+    // Langkah 2–4: unduh Jepang, Cina, lalu Indonesia (v0.9.0).
+    const order = [
       OfflineTranslator.sourceBcp,
+      OfflineTranslator.chineseBcp,
       OfflineTranslator.targetBcp,
-    ]) {
-      final name = bcp == OfflineTranslator.sourceBcp ? 'Jepang' : 'Indonesia';
+    ];
+    for (var i = 0; i < order.length; i++) {
+      final bcp = order[i];
+      final name = switch (bcp) {
+        OfflineTranslator.sourceBcp => 'Jepang',
+        OfflineTranslator.chineseBcp => 'Cina',
+        _ => 'Indonesia',
+      };
+      // Langkah per model: 2/5 Jepang, 3/5 Cina, 4/5 Indonesia.
+      final stepLabel = 'Langkah ${2 + i}/5';
       _currentModel = name;
       _phase = ModelDownloadPhase.checking;
-      _setStep('Langkah 2/4: memeriksa model $name…');
+      _setStep('$stepLabel: memeriksa model $name…');
       notifyListeners();
 
       final already = await _translator.isModelDownloadedSafe(bcp);
@@ -219,8 +237,27 @@ class ModelDownloadService extends ChangeNotifier {
         return;
       }
 
-      final ok = await _downloadOneModel(bcp, name);
-      if (!ok) return; // _fail/_cancelled sudah dipanggil di dalam.
+      final ok = await _downloadOneModel(
+        bcp,
+        name,
+        stepLabel: stepLabel,
+        optional: bcp == OfflineTranslator.chineseBcp,
+      );
+      if (!ok) {
+        // Cina opsional (v0.9.0): gagal di sini TIDAK menggagalkan
+        // seluruh unduhan — lanjut ke Indonesia.
+        if (bcp == OfflineTranslator.chineseBcp) {
+          _chineseFailed = true;
+          _setStep(
+            'Model Cina gagal diunduh — judul Cina tidak bisa '
+            'diterjemahkan offline. Model Jepang + Indonesia tetap '
+            'diunduh.',
+          );
+          notifyListeners();
+          continue;
+        }
+        return; // _fail/_cancelled sudah dipanggil di dalam.
+      }
       if (_cancelRequested) {
         await _cancelled();
         return;
@@ -229,13 +266,15 @@ class ModelDownloadService extends ChangeNotifier {
 
     _currentModel = null;
     _phase = ModelDownloadPhase.checking;
-    _setStep('Langkah 4/4: memeriksa hasil unduhan…');
+    _setStep('Langkah 5/5: memeriksa hasil unduhan…');
     notifyListeners();
     final ready = await _translator.checkModels();
     if (ready) {
       _stopElapsedTimer();
       _phase = ModelDownloadPhase.done;
-      _step = 'Model siap — terjemahan offline bisa dipakai.';
+      _step = 'Model siap — terjemahan offline bisa dipakai.'
+          '${_chineseFailed ? ' Catatan: model Cina tidak terunduh — '
+              'judul Cina tidak diterjemahkan offline.' : ''}';
       await _store.setModelDownloadPending(false);
       await _store.setOfflineModelsDownloaded(true);
       notifyListeners();
@@ -250,8 +289,16 @@ class ModelDownloadService extends ChangeNotifier {
   }
 
   /// Unduh satu model TANPA timeout, retry ber-backoff kalau gagal.
-  /// Mengembalikan true kalau model akhirnya siap.
-  Future<bool> _downloadOneModel(String bcp, String name) async {
+  /// Mengembalikan true kalau model akhirnya siap. Kalau
+  /// [optional] true (model Cina, v0.9.0), kegagalan setelah semua
+  /// percobaan hanya mengembalikan false TANPA menandai error —
+  /// pemanggil yang memutuskan lanjut atau berhenti.
+  Future<bool> _downloadOneModel(
+    String bcp,
+    String name, {
+    required String stepLabel,
+    bool optional = false,
+  }) async {
     Object? lastError;
     for (var attempt = 1;
         attempt <= maxAttemptsPerModel && !_cancelRequested;
@@ -259,7 +306,7 @@ class ModelDownloadService extends ChangeNotifier {
       _attempt = attempt;
       _phase = ModelDownloadPhase.downloading;
       _setStep(
-        'Langkah 3/4: mengunduh model $name… '
+        '$stepLabel: mengunduh model $name… '
         '(percobaan $attempt/$maxAttemptsPerModel) — '
         'biarkan berjalan, boleh keluar dari Pengaturan.',
       );
@@ -274,8 +321,9 @@ class ModelDownloadService extends ChangeNotifier {
       } catch (e) {
         lastError = e;
         _lastRawError = e.toString();
-        // Error registrasi: jangan retry sia-sia.
-        if (_isMissingPlugin(e)) {
+        // Error registrasi: jangan retry sia-sia — kecuali model
+        // opsional, yang kegagalannya ditangani pemanggil.
+        if (_isMissingPlugin(e) && !optional) {
           return _failRegistration(
             'Plugin penerjemah tidak terdaftar di build ini '
             '(MissingPluginException saat mengunduh model $name). '
@@ -298,6 +346,7 @@ class ModelDownloadService extends ChangeNotifier {
       }
     }
     if (_cancelRequested) return _cancelled();
+    if (optional) return false;
     return _fail(
       _downloadErrorText(name, lastError),
       raw: lastError?.toString(),
@@ -406,7 +455,7 @@ class ModelDownloadService extends ChangeNotifier {
     }
     if (s.contains('space') || s.contains('storage') || s.contains('disk')) {
       return 'Model $modelName: penyimpanan HP penuh. Kosongkan ruang '
-          '(model butuh ~60 MB untuk Jepang + Indonesia).\n($detail)';
+          '(model butuh ~90 MB untuk Jepang + Cina + Indonesia).\n($detail)';
     }
     return 'Model $modelName gagal diunduh setelah '
         '$maxAttemptsPerModel percobaan. Coba lagi; kalau tetap '

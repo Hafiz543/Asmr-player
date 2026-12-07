@@ -283,7 +283,7 @@ class _PlayerPageState extends State<PlayerPage> {
   void _saveHistoryEntry() {
     final current = deps.player.current;
     if (current == null) return;
-    final pos = deps.player.player.position;
+    final pos = deps.player.player?.position ?? Duration.zero;
     final dur = deps.player.duration ?? Duration.zero;
     unawaited(
       deps.store.saveHistoryEntry(
@@ -598,7 +598,7 @@ class _PlayerPageState extends State<PlayerPage> {
     }
     deps.player.setSegment(_trimStart, _trimEnd, loop: _trimLoop);
     await deps.player.seek(_trimStart);
-    await deps.player.player.play();
+    await deps.player.player?.play();
     setState(() => _trimNote = 'Potongan sedang aktif.');
   }
 

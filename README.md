@@ -478,23 +478,27 @@ Model ML Kit TIDAK bisa diunduh manual (Google tidak
 mempublikasikan file-nya). Alternatifnya: model Mozilla Firefox
 Translations — file-nya bebas diunduh sebagai .gz dari registry
 Mozilla, dijalankan di HP lewat plugin `mariannmt_wrapper`
-(Bergamot/Marian). Alurnya Jepang → Inggris → Indonesia (pivot,
-karena tidak ada model ja→id langsung).
+(Bergamot/Marian). Alurnya Jepang/Cina → Inggris → Indonesia (pivot,
+karena tidak ada model ja→id atau zh→id langsung).
 
-1. Unduh ke-6 file .gz ini (total ~53 MB) — boleh diunduh di
+1. Unduh ke-9 file .gz ini (total ~90 MB) — boleh diunduh di
    laptop/PC lalu dipindah ke HP lewat kabel:
    - Jepang→Inggris ("base-memory", Release Android):
      `.../models/ja-en/cjk_retrain_base-memory_NLRJLD_pQFyrvgKtbie2nA/exported/model.jaen.intgemm.alphas.bin.gz` (~32,6 MB),
      `.../vocab.jaen.spm.gz`, `.../lex.50.50.jaen.s2t.bin.gz`
      (base: `https://storage.googleapis.com/moz-fx-translations-data--303e-prod-translations-data/`)
+   - Cina→Inggris ("base-memory", Release Android, v0.9.0 — fallback
+     judul Cina):
+     `.../models/zh-en/cjk_retrain_base-memory_cNY_yaJCStGwnTeXgW8A5w/exported/model.zhen.intgemm.alphas.bin.gz` (~44,0 MB uncompressed),
+     `.../vocab.zhen.spm.gz`, `.../lex.50.50.zhen.s2t.bin.gz`
    - Inggris→Indonesia ("tiny", Release):
      `.../models/en-id/spring-2024_bbjDBFoDTNGSUo2if3ET_A/exported/model.enid.intgemm.alphas.bin.gz` (~12,5 MB),
      `.../vocab.enid.spm.gz`, `.../lex.50.50.enid.s2t.bin.gz`
    (Daftar lengkap + URL persis ada di Pengaturan → "Model manual
    (Bergamot)"; registry: `.../db/models.json`.)
 2. Di aplikasi: Pengaturan → "Model manual (Bergamot)" → "Pilih
-   file model (.gz)" → pilih ke-6 file. Aplikasi men-decompress
-   dan menyimpannya ke penyimpanan aplikasi.
+   file model (.gz)" → pilih ke-9 file sekaligus. Aplikasi
+   men-decompress dan menyimpannya ke penyimpanan aplikasi.
 3. Kalau model ML Kit belum siap tapi model Bergamot lengkap,
    terjemahan offline otomatis memakai Bergamot. Tombol "Uji
    terjemahan" menerjemahkan contoh `こんにちは、元気ですか？`.

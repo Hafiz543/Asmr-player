@@ -135,6 +135,13 @@ class _SettingsTabState extends State<SettingsTab> {
   Future<void> _importBergamotModels() async {
     setState(() => _importingModels = true);
     try {
+      // v0.9.0: `pickFiles` (jamak) di file_picker 13.5.0 SUDAH
+      // mengizinkan pilih banyak file sekaligus di Android
+      // (android_file_picker memanggil picker dengan
+      // EXTRA_ALLOW_MULTIPLE=true) — tidak ada parameter
+      // `allowMultiple` di API Dart-nya. Yang kurang hanya
+      // penjelasannya di UI (lihat label tombol + teks bantuan di
+      // bawah): Fiz mengira harus import satu per satu.
       final picked = await FilePicker.pickFiles(
         type: FileType.custom,
         allowedExtensions: const ['gz', 'bin', 'spm'],
@@ -186,7 +193,7 @@ class _SettingsTabState extends State<SettingsTab> {
     if (!mounted) return;
     setState(() {
       _bergamotTestResult = out == null
-          ? 'Model Bergamot belum lengkap — import dulu ke-6 file.'
+          ? 'Model Bergamot belum lengkap — import dulu ke-9 file.'
           : 'こんにちは、元気ですか？\n→ $out';
     });
   }
@@ -718,14 +725,17 @@ class _SettingsTabState extends State<SettingsTab> {
                     ),
                     const SizedBox(height: 4),
                     const Text(
-                      'Model Jepang + Indonesia (~30 MB per bahasa) '
+                      'Model Jepang + Cina + Indonesia (~30 MB per bahasa) '
                       'diunduh sekali dari Google lewat Play Services. '
                       'Di koneksi lambat (VPN 2–15 KB/s) bisa '
                       'berjam-jam — unduhan ini tanpa batas waktu, '
                       'jalan di background, dan dilanjutkan otomatis '
-                      'kalau aplikasi ditutup lalu dibuka lagi. ML Kit '
-                      'tidak memberi progres persen/MB, jadi yang '
-                      'tampil adalah langkah + waktu berlalu.',
+                      'kalau aplikasi ditutup lalu dibuka lagi. Model '
+                      'Cina bersifat tambahan: kalau gagal, model '
+                      'Jepang + Indonesia tetap dipakai dan hanya '
+                      'judul Cina yang tidak diterjemahkan offline. '
+                      'ML Kit tidak memberi progres persen/MB, jadi '
+                      'yang tampil adalah langkah + waktu berlalu.',
                       style: TextStyle(color: WebColors.dim, fontSize: 12),
                     ),
                   ],
@@ -742,19 +752,22 @@ class _SettingsTabState extends State<SettingsTab> {
             const Text(
               'Model ML Kit TIDAK bisa diunduh manual (Google tidak '
               'mempublikasikan file-nya). Alternatifnya: model Mozilla '
-              'Firefox Translations (Jepang→Inggris→Indonesia) yang '
+              'Firefox Translations (Jepang/Cina→Inggris→Indonesia) yang '
               'file-nya bebas diunduh, lalu diimport ke aplikasi. '
-              'Unduh ke-6 file .gz di bawah (total ~53 MB), boleh '
+              'Unduh ke-9 file .gz di bawah (total ~90 MB), boleh '
               'diunduh di laptop lalu dipindah ke HP lewat kabel, '
-              'kemudian pilih file-nya di sini.',
+              'kemudian pilih file-nya di sini (boleh pilih semua '
+              'sekaligus).',
               style: TextStyle(color: WebColors.dim, fontSize: 12),
             ),
             const SizedBox(height: 8),
             for (final entry in BergamotTranslator.downloadUrls.entries) ...[
               Text(
-                entry.key == BergamotTranslator.jaEnKey
-                    ? 'Jepang → Inggris:'
-                    : 'Inggris → Indonesia:',
+                switch (entry.key) {
+                  BergamotTranslator.jaEnKey => 'Jepang → Inggris:',
+                  BergamotTranslator.zhEnKey => 'Cina → Inggris:',
+                  _ => 'Inggris → Indonesia:',
+                },
                 style: bodyStyle(size: 13),
               ),
               for (final url in entry.value.values)
@@ -773,6 +786,8 @@ class _SettingsTabState extends State<SettingsTab> {
                   ? 'Memeriksa model manual…'
                   : 'Model manual — Jepang→Inggris: '
                       '${_bergamotStatus![BergamotTranslator.jaEnKey]}; '
+                      'Cina→Inggris: '
+                      '${_bergamotStatus![BergamotTranslator.zhEnKey]}; '
                       'Inggris→Indonesia: '
                       '${_bergamotStatus![BergamotTranslator.enIdKey]}.',
               style: bodyStyle(size: 13),
@@ -790,12 +805,19 @@ class _SettingsTabState extends State<SettingsTab> {
                 pinkButton(
                   _importingModels
                       ? 'Mengimport…'
-                      : 'Pilih file model (.gz)',
+                      : 'Pilih 9 file model (.gz) sekaligus',
                   _importingModels ? null : _importBergamotModels,
                 ),
                 const SizedBox(width: 8),
                 surfaceButton('Uji terjemahan', _testBergamot),
               ],
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Di pemilih file Android, tekan lama satu file lalu '
+              'centang file lainnya — semua 9 file bisa dipilih dalam '
+              'sekali buka.',
+              style: TextStyle(color: WebColors.dim, fontSize: 12),
             ),
             const SizedBox(height: 8),
             surfaceButton(
@@ -817,9 +839,10 @@ class _SettingsTabState extends State<SettingsTab> {
                         ),
                       ),
                       Text(
-                        'Judul track Jepang diterjemahkan ke Indonesia '
-                        '(mesin yang sama dengan subtitle) dan di-cache. '
-                        'Judul asli tetap tampil di bawahnya.',
+                        'Judul track Jepang/Cina diterjemahkan ke '
+                        'Indonesia (mesin yang sama dengan subtitle) '
+                        'dan di-cache. Judul asli tetap tampil di '
+                        'bawahnya.',
                         style: TextStyle(color: WebColors.dim, fontSize: 12),
                       ),
                     ],
