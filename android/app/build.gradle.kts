@@ -51,7 +51,11 @@ android {
         applicationId = "com.fiz.asmrplayer.asmr_player"
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
-        minSdk = flutter.minSdkVersion
+        // v0.8.2: minSdk 28 — mariannmt_wrapper (Bergamot, model manual)
+        // mendeklarasikan minSdk 28; manifest merger gagal kalau app
+        // masih minSdk 24 (build v0.8.1 run #10). HP Fiz (Infinix GT 30
+        // Pro, Android 15) jauh di atas 28, jadi aman.
+        minSdk = 28
         targetSdk = flutter.targetSdkVersion
         // Uses the version code from pubspec.yaml. When using split APKs, 1000 * ABI_VERSION
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)

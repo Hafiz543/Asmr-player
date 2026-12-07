@@ -275,10 +275,10 @@ void main() {
     });
   });
 
-  group('Versi v0.8.1', () {
+  group('Versi v0.8.2', () {
     test('konstanta update checker cocok dengan pubspec', () {
-      expect(kAppVersion, '0.8.1');
-      expect(kAppBuildNumber, 9);
+      expect(kAppVersion, '0.8.2');
+      expect(kAppBuildNumber, 10);
     });
   });
 }
