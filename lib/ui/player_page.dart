@@ -35,6 +35,15 @@ class MiniPlayer extends StatelessWidget {
         final player = deps.player;
         final current = player.current;
         if (current == null) return const SizedBox.shrink();
+        // v0.9.4 (Bug D): buka full player — dipakai tap dan fling
+        // ke atas dari mini player.
+        void openPlayer() {
+          Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => PlayerPage(deps: deps, work: current.work),
+            ),
+          );
+        }
         return Center(
           child: Container(
             constraints: const BoxConstraints(maxWidth: 1024),
@@ -77,13 +86,22 @@ class MiniPlayer extends StatelessWidget {
                     },
                   ),
                   InkWell(
-                    onTap: () => Navigator.of(context).push(
-                      MaterialPageRoute(
-                        builder: (_) =>
-                            PlayerPage(deps: deps, work: current.work),
-                      ),
-                    ),
-                    child: Padding(
+                    onTap: openPlayer,
+                    child: GestureDetector(
+                      // v0.9.4 (Bug D): fling ke atas dari mini player
+                      // = buka full player (sebelumnya hanya tap).
+                      // Tap tombol play/close di dalam tetap jalan —
+                      // drag vertikal dan tap tidak berebut arena.
+                      // behavior opaque WAJIB: tanpa ini, swipe yang
+                      // mulai di ruang kosong bar (di luar teks/gambar)
+                      // tidak pernah sampai ke detector (deferToChild).
+                      behavior: HitTestBehavior.opaque,
+                      onVerticalDragEnd: (details) {
+                        if (details.velocity.pixelsPerSecond.dy < -300) {
+                          openPlayer();
+                        }
+                      },
+                      child: Padding(
                       padding: const EdgeInsets.all(12),
                       child: Row(
                         children: [
@@ -201,6 +219,7 @@ class MiniPlayer extends StatelessWidget {
                             },
                           ),
                         ],
+                      ),
                       ),
                     ),
                   ),
@@ -452,7 +471,11 @@ class _PlayerPageState extends State<PlayerPage> {
       for (var i = 0; i < batch.length; i++) {
         final ctx = _cacheContext(lines, start + i, useOffline);
         final cached = cache.get(batch[i].text, ctx);
-        if (cached != null) {
+        // v0.9.4 (Bug A): entri cache yang isinya sama dengan aslinya
+        // BUKAN terjemahan (peninggalan v0.9.3: hasil jalur Jepang
+        // yang tak-berubah ikut di-cache) — anggap belum ada.
+        if (cached != null &&
+            OfflineTranslator.isRealTranslation(batch[i].text, cached)) {
           _translated[start + i] = cached;
         } else {
           toTranslate.add(start + i);
@@ -462,8 +485,15 @@ class _PlayerPageState extends State<PlayerPage> {
       if (texts.isNotEmpty) {
         final List<String> result;
         if (useOffline) {
-          result =
-              await deps.offlineTranslator.translateBatch(texts) ?? texts;
+          // v0.9.4 (Bug A): subtitle juga memakai pemilihan jalur
+          // per baris (Cina -> jalur Cina). Tanpa ini, baris Cina
+          // lewat jalur Jepang, dikembalikan apa adanya, lalu
+          // di-cache sebagai "terjemahan Indonesia".
+          result = await deps.offlineTranslator.translateBatch(
+                texts,
+                tryChineseFallback: true,
+              ) ??
+              texts;
         } else {
           final before = start > 0
               ? lines
@@ -489,8 +519,16 @@ class _PlayerPageState extends State<PlayerPage> {
           final idx = toTranslate[i];
           final ctx = _cacheContext(lines, idx, useOffline);
           _translated[idx] = result[i];
-          cache.put(lines[idx].text, ctx, result[i]);
-          changed = true;
+          // v0.9.4 (Bug A): jangan cache hasil yang tidak berubah
+          // dari aslinya — kalau di-cache, baris itu tidak pernah
+          // diterjemahkan ulang.
+          if (OfflineTranslator.isRealTranslation(
+            lines[idx].text,
+            result[i],
+          )) {
+            cache.put(lines[idx].text, ctx, result[i]);
+            changed = true;
+          }
         }
       }
       if (mounted) setState(() {});
@@ -507,9 +545,15 @@ class _PlayerPageState extends State<PlayerPage> {
   String _cacheContext(List<SubtitleLine> lines, int idx, bool offline) {
     final ctx = _contextFor(lines, idx);
     // Sertakan nama file subtitle supaya cache terikat ke file-nya.
-    return offline
-        ? 'offline|$_subtitleName|$ctx'
-        : '$_subtitleName|$ctx';
+    if (!offline) return '$_subtitleName|$ctx';
+    // v0.9.4 (Bug A): sertakan bahasa sumber + versi konteks.
+    // Entri v0.9.3 bisa berisi teks Cina yang "diterjemahkan" lewat
+    // jalur Jepang — kunci baru membuat entri itu tidak terpakai
+    // (dan diterjemahkan ulang dengan jalur yang benar).
+    final lang = OfflineTranslator.isChineseDominant(lines[idx].text)
+        ? 'zh'
+        : 'ja';
+    return 'v2|offline|$lang|$_subtitleName|$ctx';
   }
 
   String _contextFor(List<SubtitleLine> lines, int idx) {
@@ -535,11 +579,29 @@ class _PlayerPageState extends State<PlayerPage> {
   void _setSubtitleMode(String mode) {
     setState(() => _subtitleMode = mode);
     unawaited(deps.store.setSubtitleMode(mode));
-    if (mode == 'indonesia' &&
-        _lines.isNotEmpty &&
-        _translated.every((t) => t.isEmpty)) {
+    // v0.9.4 (Bug A): terjemahkan ulang kalau ADA baris yang belum
+    // punya terjemahan asli — termasuk baris yang "terjemahannya"
+    // sama dengan teks aslinya (peninggalan v0.9.3). Gate lama
+    // (every(isEmpty)) membuat ganti mode tidak pernah menerjemahkan
+    // ulang sekali _translated terisi, walau isinya teks Cina asli.
+    if (mode == 'indonesia' && _lines.isNotEmpty && _needsTranslation()) {
       unawaited(_translateLines(_lines));
     }
+  }
+
+  /// true kalau ada baris subtitle yang belum punya terjemahan asli
+  /// (kosong, atau sama persis dengan teks aslinya).
+  bool _needsTranslation() {
+    if (_translated.length != _lines.length) return true;
+    for (var i = 0; i < _lines.length; i++) {
+      if (!OfflineTranslator.isRealTranslation(
+        _lines[i].text,
+        _translated[i],
+      )) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// v0.9.3 (item 4): tombol CC di dekat transport — putar mode

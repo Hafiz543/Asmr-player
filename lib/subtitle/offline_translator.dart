@@ -341,8 +341,11 @@ class OfflineTranslator {
   ///    huruf CJK-nya — jadi terjemahan Jepang setengah-setengah
   ///    (mis. "...tertiduran" nyelip di tengah Cina) kalah dari hasil
   ///    Cina yang utuh.
-  /// 3. Tanpa [tryChineseFallback] (subtitle), perilaku lama
-  ///    dipertahankan: semua baris lewat jalur Jepang saja.
+  /// 3. Tanpa [tryChineseFallback], semua baris lewat jalur Jepang
+  ///    saja. Sejak v0.9.4 (Bug A), subtitle JUGA memakai
+  ///    [tryChineseFallback]: subtitle Cina yang lewat jalur Jepang
+  ///    dikembalikan apa adanya oleh model — dan hasil tak-berubah
+  ///    itu sempat di-cache sebagai "terjemahan Indonesia".
   Future<List<String>?> translateBatch(
     List<String> lines, {
     bool tryChineseFallback = false,
@@ -394,9 +397,10 @@ class OfflineTranslator {
       return bergamotFallback?.translateBatchFrom(texts, 'zh');
     }
 
-    // Jalur pertama per baris: Cina kalau mayoritas huruf Han (hanya
-    // dalam mode judul), Jepang untuk sisanya — dan selalu Jepang
-    // untuk subtitle (tryChineseFallback mati).
+    // Jalur pertama per baris: Cina kalau mayoritas huruf Han,
+    // Jepang untuk sisanya. Sejak v0.9.4 (Bug A) subtitle juga
+    // memakai pemilihan ini (tryChineseFallback: true di pemanggil)
+    // supaya baris Cina tidak lagi lewat jalur Jepang saja.
     final primaryLang = cores
         .map(
           (c) => tryChineseFallback && isChineseDominant(c) ? 'zh' : 'ja',
@@ -481,6 +485,17 @@ class OfflineTranslator {
       }
     }
     return TitleParts(prefix: prefix, core: rest, suffix: suffix);
+  }
+
+  /// true kalau [translated] benar-benar hasil terjemahan dari
+  /// [original] — bukan teks asli yang dikembalikan apa adanya
+  /// (v0.9.4, Bug A). Hasil yang tidak berubah TIDAK boleh di-cache
+  /// sebagai "terjemahan": kalau di-cache, baris itu tidak pernah
+  /// diterjemahkan ulang dan mode Indonesia selamanya menampilkan
+  /// teks aslinya.
+  static bool isRealTranslation(String original, String translated) {
+    final t = translated.trim();
+    return t.isNotEmpty && t != original.trim();
   }
 
   /// true kalau [translatedTitle] masih >50% huruf CJK — hasil

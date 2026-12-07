@@ -273,6 +273,15 @@ class _CatalogTabState extends State<CatalogTab> {
       _showingCached = true;
       _isOffline = true;
     }
+    // v0.9.4 (Bug B): permintaan bisa sudah diset SEBELUM tab ini
+    // mount (detail dibuka dari Favorit/Unduhan → HomePage baru
+    // pindah ke tab Katalog). Cek sekali saat mount supaya tidak
+    // terlewat — listener saja tidak cukup karena nilai sudah diset
+    // sebelum listener terdaftar. _reload() sesudahnya tidak
+    // apa-apa: kalau handler di atas sudah memuat, guard _loading
+    // membuatnya langsung kembali.
+    if (deps.catalogRefRequest.value != null) _onExternalRefSearch();
+    if (deps.catalogSearchRequest.value != null) _onExternalSearch();
     _reload();
     _loadPopular();
     _loadQuickPicks();

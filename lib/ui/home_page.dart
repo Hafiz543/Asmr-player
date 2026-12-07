@@ -61,7 +61,32 @@ class _HomePageState extends State<HomePage> {
   String _t(String key) => tr(_lang, key);
 
   @override
+  void initState() {
+    super.initState();
+    // v0.9.4 (Bug B): permintaan pencarian dari pill tag/VA di
+    // halaman detail (atau dari mana pun) harus menampilkan tab
+    // Katalog — kalau tidak, hasilnya dimuat CatalogTab di balik
+    // tab lain dan tidak terlihat.
+    deps.catalogRefRequest.addListener(_onCatalogRequest);
+    deps.catalogSearchRequest.addListener(_onCatalogRequest);
+  }
+
+  /// Pindah ke tab Katalog saat ada permintaan pencarian masuk.
+  /// Listener ini didaftarkan lebih dulu daripada listener
+  /// CatalogTab (yang mengosongkan notifier), jadi nilai masih
+  /// terbaca di sini.
+  void _onCatalogRequest() {
+    if (!mounted) return;
+    if (deps.catalogRefRequest.value != null ||
+        deps.catalogSearchRequest.value != null) {
+      if (_tab != 0) setState(() => _tab = 0);
+    }
+  }
+
+  @override
   void dispose() {
+    deps.catalogRefRequest.removeListener(_onCatalogRequest);
+    deps.catalogSearchRequest.removeListener(_onCatalogRequest);
     _headerSearchController.dispose();
     super.dispose();
   }

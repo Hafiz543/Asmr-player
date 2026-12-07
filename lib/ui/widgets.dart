@@ -57,12 +57,12 @@ Widget coverImage(
           ),
         ),
       ),
-      placeholder: (context, _) => Container(
-        width: size,
-        height: size,
-        color: WebColors.surface2,
-        child: const Icon(Icons.image, color: WebColors.dim),
-      ),
+      // v0.9.4: `placeholder` DIHAPUS — octo_image melarang
+      // placeholder dan progressIndicatorBuilder dipakai bersamaan
+      // (assert di debug/tes; di release assert mati sehingga tidak
+      // kelihatan, tapi tetap cacat laten). progressIndicatorBuilder
+      // di bawah sudah mencakup tampilan saat memuat (spinner +
+      // shimmer abu-abu), jadi perilaku release tidak berubah.
       errorWidget: (context, _, _) => Container(
         width: size,
         height: size,
@@ -197,6 +197,11 @@ Widget tagPill(BuildContext context, AppDeps deps, NamedRef tag) {
       } else {
         deps.requestCatalogSearch('\$tag:${tag.name}');
       }
+      // v0.9.4 (Bug B): hasil pencarian dimuat CatalogTab — kalau
+      // pill diketuk dari halaman detail (route di atas Katalog),
+      // tutup detailnya supaya hasilnya terlihat. Di tab Katalog
+      // sendiri canPop() false jadi tidak terjadi apa-apa.
+      if (Navigator.of(context).canPop()) Navigator.of(context).pop();
     },
     child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
@@ -230,33 +235,37 @@ Widget vaPill(
   NamedRef va,
   int index, {
   String? romaji,
-}) =>
-    GestureDetector(
-      onTap: () {
-        if (va.id.isNotEmpty) {
-          deps.requestCatalogByVa(va.id, va.name);
-        } else {
-          deps.requestCatalogSearch('\$va:${va.name}');
-        }
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-        decoration: BoxDecoration(
-          color: index == 0 ? WebColors.vaGreen : WebColors.vaOrange,
-          borderRadius: BorderRadius.circular(999),
-        ),
-        child: Text(
-          formatVaDisplayName(va.name, romaji: romaji),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: const TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w600,
-            color: Colors.white,
-          ),
+}) {
+  return GestureDetector(
+    onTap: () {
+      if (va.id.isNotEmpty) {
+        deps.requestCatalogByVa(va.id, va.name);
+      } else {
+        deps.requestCatalogSearch('\$va:${va.name}');
+      }
+      // v0.9.4 (Bug B): sama seperti tagPill — tutup halaman detail
+      // supaya hasil pencarian di CatalogTab terlihat.
+      if (Navigator.of(context).canPop()) Navigator.of(context).pop();
+    },
+    child: Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: index == 0 ? WebColors.vaGreen : WebColors.vaOrange,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        formatVaDisplayName(va.name, romaji: romaji),
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: const TextStyle(
+          fontSize: 11,
+          fontWeight: FontWeight.w600,
+          color: Colors.white,
         ),
       ),
-    );
+    ),
+  );
+}
 
 /// Badge "Multi Lang." outline biru ala asmr.one. Hanya tampil kalau
 /// karya diketahui punya subtitle — jangan klaim kalau belum tahu.
@@ -459,6 +468,25 @@ Future<void> showAddWorkToPlaylistSheet(
 /// 5 bintang + rating, harga + penjualan, badge Multi Lang. + link
 /// DLsite, pill tag, pill VA. Hanya field yang datanya ada yang
 /// ditampilkan — durasi tidak ada di API list, jadi tidak ditampilkan.
+/// Tinggi satu baris pill di kartu katalog (font 11 + padding
+/// vertikal 3 ≈ 20px): dipakai SizedBox + ClipRect supaya baris pill
+/// yang membungkus tidak terpotong setengah (v0.9.4, Bug C).
+const double _cardPillRowHeight = 20;
+
+/// Chip "+n" untuk tag/VA yang tidak muat di kartu (v0.9.4, Bug C).
+Widget _overflowChip(String label) => Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: WebColors.tagBg,
+        borderRadius: BorderRadius.circular(999),
+      ),
+      child: Text(
+        label,
+        maxLines: 1,
+        style: bodyStyle(size: 11, color: WebColors.dim),
+      ),
+    );
+
 class WorkCard extends StatelessWidget {
   const WorkCard({
     super.key,
@@ -628,31 +656,54 @@ class WorkCard extends StatelessWidget {
               ],
             ),
           ),
-          if (work.tags.isNotEmpty)
+          // v0.9.4 (Bug C): tag Inggris jauh lebih panjang dari Cina
+          // — 3 tag + 2 VA bisa membungkus 4-5 baris dan baris bawah
+          // terpotong setengah oleh sel grid yang tingginya fix
+          // (childAspectRatio 0.5). Batasi jadi maks 2 tag + chip
+          // "+n" dan 1 VA + chip "+n"; tiap baris tingginya fix
+          // (satu baris pill) + ClipRect supaya tidak ada setengah
+          // baris yang terpotong.
+          if (work.tags.isNotEmpty || work.vas.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: 6),
-              child: Wrap(
-                spacing: 4,
-                runSpacing: 4,
-                children: work.tags
-                    .take(3)
-                    .map((t) => tagPill(context, deps, t))
-                    .toList(),
-              ),
-            ),
-          if (work.vas.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Wrap(
-                spacing: 4,
-                runSpacing: 4,
-                children: work.vas
-                    .take(2)
-                    .toList()
-                    .asMap()
-                    .entries
-                    .map((e) => vaPill(context, deps, e.value, e.key))
-                    .toList(),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  if (work.tags.isNotEmpty)
+                    SizedBox(
+                      height: _cardPillRowHeight,
+                      child: ClipRect(
+                        child: Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          children: [
+                            ...work.tags
+                                .take(2)
+                                .map((t) => tagPill(context, deps, t)),
+                            if (work.tags.length > 2)
+                              _overflowChip('+${work.tags.length - 2}'),
+                          ],
+                        ),
+                      ),
+                    ),
+                  if (work.tags.isNotEmpty && work.vas.isNotEmpty)
+                    const SizedBox(height: 4),
+                  if (work.vas.isNotEmpty)
+                    SizedBox(
+                      height: _cardPillRowHeight,
+                      child: ClipRect(
+                        child: Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          children: [
+                            vaPill(context, deps, work.vas.first, 0),
+                            if (work.vas.length > 1)
+                              _overflowChip('+${work.vas.length - 1}'),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
         ],

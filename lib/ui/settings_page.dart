@@ -15,6 +15,7 @@ import 'package:file_picker/file_picker.dart';
 import '../api/asmr_api.dart';
 import '../app_deps.dart';
 import '../services/audio_cache.dart';
+import '../services/file_access.dart';
 import '../services/update_checker.dart';
 import '../subtitle/bergamot_translator.dart';
 import '../subtitle/model_download_service.dart';
@@ -78,6 +79,8 @@ class _SettingsTabState extends State<SettingsTab> {
   late final TextEditingController _tagController;
   // v0.9.3: folder unduhan + cache audio (item 18 + 23).
   String? _downloadFolderPath;
+  // v0.9.4 (Bug E): status izin file. null = belum diperiksa.
+  bool? _filePermissionGranted;
   int? _audioCacheSize;
   bool _clearingAudioCache = false;
   bool _accountConnected = false;
@@ -111,6 +114,7 @@ class _SettingsTabState extends State<SettingsTab> {
     _accountLabel = deps.store.accountName;
     _refreshOfflineStatus();
     _refreshDownloadFolder();
+    _refreshFilePermission();
     _refreshAudioCacheSize();
   }
 
@@ -130,6 +134,34 @@ class _SettingsTabState extends State<SettingsTab> {
       if (!mounted) return;
       setState(() => _downloadFolderPath = path);
     } catch (_) {}
+  }
+
+  /// Status izin file (v0.9.4, Bug E) — dimuat saat halaman dibuka
+  /// dan sesudah izin diminta.
+  Future<void> _refreshFilePermission() async {
+    final granted = await FileAccess.isFilePermissionGranted();
+    if (!mounted) return;
+    setState(() => _filePermissionGranted = granted);
+  }
+
+  /// Minta izin file, lalu perbarui statusnya.
+  Future<void> _requestFilePermission() async {
+    await FileAccess.requestFilePermission();
+    // Dialog izin sistem muncul async — status baru bisa dibaca
+    // setelah pengguna menjawab; cek ulang sesudah jeda singkat
+    // supaya baris status ikut berubah kalau sudah diizinkan.
+    await Future<void>.delayed(const Duration(seconds: 1));
+    await _refreshFilePermission();
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        content: Text(
+          'Ketuk "Izinkan" pada dialog izin yang muncul. Kalau tidak '
+          'ada dialog, aktifkan manual lewat "Buka pengaturan '
+          'aplikasi".',
+        ),
+      ),
+    );
   }
 
   /// Ukuran cache audio (item 18) — dimuat saat halaman dibuka dan
@@ -237,24 +269,31 @@ class _SettingsTabState extends State<SettingsTab> {
     if (picked != null) await _addBlockedTag(picked);
   }
 
-  /// Buka folder unduhan di file manager (item 23). Coba dulu URI
-  /// dokumen folder itu di aplikasi Files Android; kalau tidak bisa,
-  /// coba URI file://; kalau dua-duanya gagal, salin path-nya dan
-  /// beri tahu pengguna (perilaku file manager beda-beda per HP —
-  /// perlu tes HP).
+  /// Buka folder unduhan di file manager (item 23, diperbaiki
+  /// v0.9.4 Bug E). Urutan: minta izin file dulu kalau belum ada
+  /// (fitur file lokal), lalu intent tree native; kalau gagal, coba
+  /// URI dokumen lama lalu file://; kalau semuanya gagal, tampilkan
+  /// path + tombol salin (bukan snackbar singkat yang mudah terlewat).
   Future<void> _openDownloadFolder() async {
     final path = _downloadFolderPath ??
         await deps.downloads.downloadFolderPath;
-    final docUri = _documentUriFor(path);
-    var opened = false;
-    try {
-      if (docUri != null) {
-        opened = await launchUrl(
-          Uri.parse(docUri),
-          mode: LaunchMode.externalApplication,
-        );
-      }
-    } catch (_) {}
+    // Izin file diminta saat fitur file lokal dipakai (v0.9.4).
+    if (!await FileAccess.isFilePermissionGranted()) {
+      await FileAccess.requestFilePermission();
+      await _refreshFilePermission();
+    }
+    var opened = await FileAccess.openDownloadFolder(path);
+    if (!opened) {
+      final docUri = _documentUriFor(path);
+      try {
+        if (docUri != null) {
+          opened = await launchUrl(
+            Uri.parse(docUri),
+            mode: LaunchMode.externalApplication,
+          );
+        }
+      } catch (_) {}
+    }
     if (!opened) {
       try {
         opened = await launchUrl(
@@ -265,15 +304,18 @@ class _SettingsTabState extends State<SettingsTab> {
     }
     if (!mounted) return;
     if (opened) return;
-    await Clipboard.setData(ClipboardData(text: path));
-    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(
-          'File manager tidak bisa dibuka otomatis — path folder '
-          'disalin: $path',
+          'File manager tidak bisa dibuka otomatis. Folder unduhan: $path',
         ),
-        duration: const Duration(seconds: 5),
+        duration: const Duration(seconds: 8),
+        action: SnackBarAction(
+          label: 'Salin path',
+          onPressed: () {
+            Clipboard.setData(ClipboardData(text: path));
+          },
+        ),
       ),
     );
   }
@@ -1408,6 +1450,15 @@ class _SettingsTabState extends State<SettingsTab> {
             Row(
               children: [
                 pinkButton('Buka folder unduhan', _openDownloadFolder),
+                const SizedBox(width: 8),
+                surfaceButton(
+                  'Salin path',
+                  _downloadFolderPath == null
+                      ? null
+                      : () => Clipboard.setData(
+                            ClipboardData(text: _downloadFolderPath!),
+                          ),
+                ),
               ],
             ),
             const SizedBox(height: 4),
@@ -1416,6 +1467,34 @@ class _SettingsTabState extends State<SettingsTab> {
               'tapi bukan folder Download publik. File .nomedia sudah '
               'ditulis di dalamnya supaya music player lain melewatinya.',
               style: TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
+            const SizedBox(height: 16),
+            // v0.9.4 (Bug E): status + tombol izin file.
+            Text(
+              'Izin file: ${_filePermissionGranted == null
+                  ? 'memeriksa…'
+                  : _filePermissionGranted == true
+                      ? 'diberikan'
+                      : 'belum diberikan'}',
+              style: bodyStyle(size: 14),
+            ),
+            const SizedBox(height: 4),
+            const Text(
+              'Izin baca file dipakai fitur file lokal (buka folder '
+              'unduhan, import model). Kalau belum diberikan, file '
+              'manager bisa gagal membuka folder.',
+              style: TextStyle(color: WebColors.dim, fontSize: 12),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                pinkButton('Minta izin file', _requestFilePermission),
+                const SizedBox(width: 8),
+                surfaceButton(
+                  'Buka pengaturan aplikasi',
+                  () => FileAccess.openAppSettings(),
+                ),
+              ],
             ),
             const SizedBox(height: 16),
             Text(
